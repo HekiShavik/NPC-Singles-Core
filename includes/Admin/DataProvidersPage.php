@@ -30,6 +30,7 @@ final class DataProvidersPage
 
         if (!$providers) {
             echo '<div class="notice notice-info inline"><p>Ingen datakilder er registreret endnu. Spil- og prisplugins kan registrere deres providers gennem Singles Core.</p></div>';
+            do_action('nps_data_sources_after_providers');
             echo '</div>';
             return;
         }
@@ -48,6 +49,13 @@ final class DataProvidersPage
             ];
             self::renderProvider($provider, $settings, $usage, $diagnostics);
         }
+
+        /**
+         * Lets game integrations add coverage diagnostics without making Core
+         * understand provider-specific catalogues or set identities.
+         */
+        do_action('nps_data_sources_after_providers');
+
         echo '</div>';
     }
 
