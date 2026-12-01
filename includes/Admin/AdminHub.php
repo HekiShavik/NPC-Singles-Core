@@ -171,6 +171,7 @@ final class AdminHub
             } else {
                 echo '<div class="wrap">';
                 echo '<h2>Generelle Singles-indstillinger</h2>';
+                SystemVersionsPanel::renderSettingsPanel();
                 ImageRepairHealth::renderSettingsPanel();
                 LocalCardSearchTool::renderSettingsPanel();
                 echo '</div>';
