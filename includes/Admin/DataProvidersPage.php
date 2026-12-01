@@ -30,6 +30,7 @@ final class DataProvidersPage
 
         if (!$providers) {
             echo '<div class="notice notice-info inline"><p>Ingen datakilder er registreret endnu. Spil- og prisplugins kan registrere deres providers gennem Singles Core.</p></div>';
+            do_action('nps_data_sources_after_providers');
             echo '</div>';
             return;
         }
