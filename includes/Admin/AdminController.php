@@ -658,6 +658,14 @@ class AdminController
         }
         $refs = $this->pricingReferencesFromPost('cards', false);
         if (!$refs) \NPS\Core\Http::fail('Ingen gyldige kort valgt.', 400, 'pricing_no_valid_cards');
+        if (!empty($_POST['background']) && function_exists('npsp_enqueue_price_jobs')) {
+            try {
+                \NPS\Core\Http::ok(npsp_enqueue_price_jobs($refs));
+            } catch (\Throwable $e) {
+                \NPS\Core\Http::fail($e->getMessage(), 409, 'pricing_enqueue_failed');
+            }
+            return;
+        }
         \NPS\Core\Http::ok(npsp_warm_cards($refs, false));
     }
 
