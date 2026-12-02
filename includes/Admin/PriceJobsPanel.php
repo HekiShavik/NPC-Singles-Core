@@ -45,7 +45,7 @@ final class PriceJobsPanel
             const nonce = <?php echo wp_json_encode($nonce); ?>;
             const url = <?php echo wp_json_encode(admin_url('admin-ajax.php')); ?>;
             let busy = false;
-            const labels = {pending:'I kø',running:'Kører',paused:'Pauset',waiting:'Afventer API-kvote',failed:'Fejlet',completed:'Fuldført',cancelled:'Annulleret'};
+            const labels = {pending:'I kø',running:'Kører',paused:'Pauset',waiting:'Afventer',failed:'Fejlet',completed:'Fuldført',cancelled:'Annulleret'};
             const terminal = s => s === 'completed' || s === 'cancelled';
             function el(tag, text) {
                 const node = document.createElement(tag);
