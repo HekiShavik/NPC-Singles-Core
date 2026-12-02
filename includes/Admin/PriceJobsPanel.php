@@ -1,0 +1,141 @@
+<?php
+namespace NPS\Core\Admin;
+
+use NPS\Core\PriceJobQueue;
+
+if (!defined('ABSPATH')) exit;
+
+final class PriceJobsPanel
+{
+    public static function boot(): void
+    {
+        add_action('wp_ajax_nps_price_jobs_overview', [self::class, 'ajax']);
+    }
+
+    public static function ajax(): void
+    {
+        check_ajax_referer('nps_price_jobs', 'nonce');
+        if (!current_user_can('manage_woocommerce')) wp_send_json_error(['message'=>'Ingen adgang.'], 403);
+        $action = sanitize_key((string)($_POST['operation'] ?? ''));
+        if ($action !== '') {
+            $id = absint($_POST['job_id'] ?? 0);
+            if (!$id || !PriceJobQueue::control($id, $action)) {
+                wp_send_json_error(['message'=>'Jobbet har ændret status. Opdatér oversigten og prøv igen.'], 409);
+            }
+        }
+        wp_send_json_success(['jobs'=>PriceJobQueue::overview(), 'available'=>PriceJobQueue::available()]);
+    }
+
+    public static function render(): void
+    {
+        if (!current_user_can('manage_woocommerce')) return;
+        $nonce = wp_create_nonce('nps_price_jobs');
+        ?>
+        <details id="nps-price-jobs" class="card" style="max-width:none;margin:12px 0;padding:12px 16px" open>
+            <summary style="cursor:pointer;font-weight:600">Baggrundsopgaver – prisdata <span id="nps-price-job-count" class="description"></span></summary>
+            <div id="nps-price-job-content" style="margin-top:8px">Henter jobstatus…</div>
+            <p id="nps-price-job-note" class="description" aria-live="polite"></p>
+        </details>
+        <script>
+        (() => {
+            const panel = document.getElementById('nps-price-jobs');
+            const content = document.getElementById('nps-price-job-content');
+            const note = document.getElementById('nps-price-job-note');
+            const count = document.getElementById('nps-price-job-count');
+            const nonce = <?php echo wp_json_encode($nonce); ?>;
+            const url = <?php echo wp_json_encode(admin_url('admin-ajax.php')); ?>;
+            let busy = false;
+            const labels = {pending:'I kø',running:'Kører',paused:'Pauset',waiting:'Afventer API-kvote',failed:'Fejlet',completed:'Fuldført',cancelled:'Annulleret'};
+            const terminal = s => s === 'completed' || s === 'cancelled';
+            function el(tag, text) {
+                const node = document.createElement(tag);
+                if (text !== undefined) node.textContent = text;
+                return node;
+            }
+            function render(data) {
+                const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+                const active = jobs.filter(j => !terminal(j.status));
+                const recent = jobs.filter(j => terminal(j.status));
+                count.textContent = active.length ? '(' + active.length + ' aktive/ventende)' : '';
+                const fragment = document.createDocumentFragment();
+                if (!data.available) fragment.append(el('p','Action Scheduler er ikke tilgængelig. Job kan ikke afvikles.'));
+                if (!active.length) fragment.append(el('p','Ingen aktive prisjobs.'));
+                const head = new Set();
+                function renderJobs(items, parent, showControls) {
+                    const table = el('table'); table.className = 'widefat striped';
+                    const header = el('thead'); const tr = el('tr');
+                    ['Prisudbyder','Spil / sæt','Status','Fremdrift','Handling'].forEach(label => tr.append(el('th',label)));
+                    header.append(tr); table.append(header);
+                    const body = el('tbody');
+                    for (const job of items) {
+                        const row = el('tr');
+                        const first = !head.has(job.provider_id);
+                        if (showControls) head.add(job.provider_id);
+                        row.append(el('td',job.provider_name));
+                        row.append(el('td',[job.game_name,job.set_name].filter(Boolean).join(' – ')));
+                        const state = el('td',labels[job.status] || job.status);
+                        if (showControls && first && ['paused','failed','waiting'].includes(job.status)) {
+                            const sub = el('div','Blokerer næste job'); sub.className = 'description'; state.append(sub);
+                        }
+                        if (job.message) {
+                            const msg = el('div',job.message); msg.className = 'description'; state.append(msg);
+                        }
+                        row.append(state);
+                        const progress = el('td');
+                        const bar = el('progress'); bar.max = Math.max(1,Number(job.total)); bar.value = Number(job.current);
+                        bar.style.width = '100%'; bar.setAttribute('aria-label','Behandlede kort');
+                        progress.append(bar,el('div',job.current + ' / ' + job.total + ' kort behandlet'));
+                        row.append(progress);
+                        const controls = el('td');
+                        function button(label, operation) {
+                            const btn = el('button',label); btn.type = 'button'; btn.className = 'button button-small';
+                            btn.style.marginRight = '4px';
+                            btn.dataset.operation = operation; btn.dataset.job = String(job.id);
+                            return btn;
+                        }
+                        if (showControls) {
+                            if (['paused','failed'].includes(job.status)) controls.append(button('Fortsæt','resume'));
+                            else controls.append(button('Pause','pause'));
+                            controls.append(button('Annuller','cancel'));
+                        }
+                        row.append(controls); body.append(row);
+                    }
+                    table.append(body); parent.append(table);
+                }
+                if (active.length) renderJobs(active, fragment, true);
+                if (recent.length) {
+                    const history = el('details'); history.style.marginTop = '8px';
+                    history.open = !!content.querySelector('details[open]');
+                    history.append(el('summary','Senest afsluttede jobs'));
+                    renderJobs(recent, history, false); fragment.append(history);
+                }
+                content.replaceChildren(fragment);
+            }
+            async function refresh(operation = '', job = '') {
+                if (busy) return;
+                busy = true;
+                try {
+                    const params = new URLSearchParams({action:'nps_price_jobs_overview',nonce,operation,job_id:job});
+                    const response = await fetch(url,{method:'POST',credentials:'same-origin',body:params});
+                    const json = await response.json();
+                    if (!json.success) throw new Error(json.data && json.data.message || 'Jobstatus kunne ikke hentes.');
+                    render(json.data);
+                    note.textContent = 'Pause og annullering stopper efter den igangværende arbejdsenhed. Allerede hentede data beholdes.';
+                } catch (error) { note.textContent = error.message || 'Kunne ikke opdatere jobstatus.'; }
+                finally { busy = false; }
+            }
+            panel.addEventListener('click', event => {
+                const button = event.target.closest('button[data-operation]');
+                if (!button || busy) return;
+                const operation = button.dataset.operation;
+                if (operation === 'cancel' && !window.confirm('Annuller jobbet? Allerede hentede data beholdes.')) return;
+                refresh(operation,button.dataset.job);
+            });
+            refresh();
+            window.setInterval(() => { if (!document.hidden) refresh(); },5000);
+            document.addEventListener('visibilitychange',() => { if (!document.hidden) refresh(); });
+        })();
+        </script>
+        <?php
+    }
+}
