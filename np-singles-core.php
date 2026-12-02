@@ -2,13 +2,13 @@
 /**
  * Plugin Name: NP Singles Core
  * Description: Fælles kerne og registry for NP Singles-integrationer til WooCommerce.
- * Version: 0.8.17
+ * Version: 0.8.18
  * Requires Plugins: woocommerce
  */
 
 if (!defined('ABSPATH')) exit;
 
-define('NPS_CORE_VERSION', '0.8.17');
+define('NPS_CORE_VERSION', '0.8.18');
 define('NPS_CORE_DIR', plugin_dir_path(__FILE__));
 define('NPS_CORE_URL', plugin_dir_url(__FILE__));
 require_once NPS_CORE_DIR . 'includes/PublicApi.php';
@@ -38,6 +38,8 @@ add_action('plugins_loaded', function () {
     \NPS\Core\SetStatus::boot();
     \NPS\Core\WeightPostProcessor::boot();
     \NPS\Core\WeightDisplay::boot();
+    \NPS\Core\PriceJobQueue::boot();
+    \NPS\Core\Admin\PriceJobsPanel::boot();
     \NPS\Core\Admin\AdminHub::instance();
     \NPS\Core\Admin\DataProvidersPage::boot();
     \NPS\Core\Admin\ImageRepairMediaPolicy::boot();
