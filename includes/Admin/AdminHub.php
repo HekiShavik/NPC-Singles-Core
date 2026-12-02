@@ -154,6 +154,7 @@ final class AdminHub
             );
         }
         echo '</nav>';
+        PriceJobsPanel::render();
 
         if ($section === 'settings') {
             $this->renderSettingsGameSubtabs($gameId, $area);
