@@ -54,7 +54,7 @@ final class PriceJobQueue
         foreach ($items as $item) {
             if (!is_array($item)) throw new \InvalidArgumentException('Ugyldig kortreference.');
         }
-        $cursor = ['items' => $items, 'wait_until' => 0, 'counts' => []];
+        $cursor = ['items' => $items, 'wait_until' => 0, 'counts' => [], 'outcomes' => []];
         $id = (new DataProviderStore())->saveJob($providerId, self::PREFIX . wp_generate_uuid4(), [
             'status' => 'pending',
             'cursor' => $cursor,
@@ -113,8 +113,9 @@ final class PriceJobQueue
     }
 
     /**
-     * Handler: apply_filters('nps_core_price_job_step', null, $providerId, $items, $context).
-     * Return ['status'=>'ok', 'consumed'=>N, 'counts'=>[...], 'message'=>'...'],
+     * Handler: apply_filters('nps_core_price_job_step', null, $providerId, $items, $context, $offset).
+     * Return ['status'=>'ok', 'consumed'=>N, 'counts'=>[...], 'outcomes'=>[...], 'message'=>'...'],
+     * with optional boolean outcomes indicating usable prices for each consumed item,
      * ['status'=>'wait','retry_after'=>seconds,'message'=>'...'] or
      * ['status'=>'failed','message'=>'...']. A wait/failure consumes no cards.
      * The handler must be idempotent: a worker crash before checkpoint can retry a batch.
@@ -165,7 +166,7 @@ final class PriceJobQueue
             $size = max(1, min(20, (int)apply_filters('nps_core_price_job_batch_size', 1, $providerId, $context)));
             $batch = array_slice($items, $offset, $size);
             try {
-                $result = apply_filters('nps_core_price_job_step', null, $providerId, $batch, $context);
+                $result = apply_filters('nps_core_price_job_step', null, $providerId, $batch, $context, $offset);
                 if (!is_array($result)) throw new \RuntimeException('Ingen prisjob-handler er tilgængelig.');
                 $outcome = (string)($result['status'] ?? '');
                 $message = (string)($result['message'] ?? '');
@@ -176,6 +177,13 @@ final class PriceJobQueue
                     foreach ((array)($result['counts'] ?? []) as $key => $count) {
                         $key = sanitize_key((string)$key);
                         if ($key !== '') $cursor['counts'][$key] = (int)($cursor['counts'][$key] ?? 0) + max(0, (int)$count);
+                    }
+                    $outcomes = $result['outcomes'] ?? null;
+                    if ($outcomes !== null) {
+                        if (!is_array($outcomes) || count($outcomes) !== $consumed) throw new \RuntimeException('Ugyldige kortresultater fra prisudbyderen.');
+                        foreach (array_values($outcomes) as $index => $usable) {
+                            $cursor['outcomes'][$offset + $index] = (bool)$usable;
+                        }
                     }
                     $offset += $consumed;
                     self::checkpoint($id, $offset, $cursor, $offset >= $total ? 'completed' : 'running', $message);
@@ -240,6 +248,29 @@ final class PriceJobQueue
         ));
         if ($changed === 1 && $action !== 'pause') self::kick((string)$row['provider_id']);
         return $changed === 1;
+    }
+
+    /**
+     * Read a dependency's result for a particular card. A cancelled job has
+     * no result for cards not yet processed; treat those as unavailable.
+     */
+    public static function itemOutcome(int $id, int $offset): array
+    {
+        global $wpdb;
+        $row = $wpdb->get_row($wpdb->prepare(
+            'SELECT status, progress_current, progress_total, cursor FROM ' . self::table() . " WHERE id=%d AND job_key LIKE 'price:%%'",
+            $id
+        ), ARRAY_A);
+        if (!$row || $offset < 0 || $offset >= (int)$row['progress_total']) {
+            return ['state'=>'missing', 'usable'=>false];
+        }
+        if ($offset < (int)$row['progress_current']) {
+            $cursor = self::decode($row['cursor']);
+            return ['state'=>'ready', 'usable'=>!empty($cursor['outcomes'][$offset])];
+        }
+        if ($row['status'] === 'cancelled') return ['state'=>'ready', 'usable'=>false];
+        if ($row['status'] === 'completed') return ['state'=>'missing', 'usable'=>false];
+        return ['state'=>'waiting', 'usable'=>false];
     }
 
     /** Lightweight view for all game pages; never exposes the card payload. */
