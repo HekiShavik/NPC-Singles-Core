@@ -126,7 +126,7 @@ final class PriceJobQueue
         if ($providerId === '') return;
         $lock = 'nps_price_' . substr(hash('sha256', DB_NAME . ':' . self::table() . ':' . $providerId), 0, 48);
         if ((string)$wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 0)', $lock)) !== '1') return;
-        $nextAt = 0;
+
         $scheduleNext = false;
         try {
             $row = self::head($providerId);
@@ -137,16 +137,10 @@ final class PriceJobQueue
             $cursor = self::decode($row['cursor']);
             $context = self::decode($row['context']);
             if ((int)($cursor['wait_until'] ?? 0) > time()) {
-                $nextAt = (int)$cursor['wait_until'];
+
                 $scheduleNext = true;
                 return;
             }
-            $items = $cursor['items'] ?? [];
-            if (!is_array($items) || count($items) !== $total) {
-                self::checkpoint($id, $offset, $cursor, 'failed', 'Jobbets kortliste er ugyldig.');
-                return;
-            }
-
             // Do not overwrite a concurrent pause or cancellation.
             if ($row['status'] !== 'running') {
                 $changed = $wpdb->query($wpdb->prepare(
@@ -155,6 +149,12 @@ final class PriceJobQueue
                 ));
                 if ($changed !== 1) return;
             }
+            $items = $cursor['items'] ?? [];
+            if (!is_array($items) || count($items) !== $total) {
+                self::checkpoint($id, $offset, $cursor, 'failed', 'Jobbets kortliste er ugyldig.');
+                return;
+            }
+
             if ($offset >= $total) {
                 self::checkpoint($id, $offset, $cursor, 'completed', '');
                 $scheduleNext = true;
@@ -183,7 +183,7 @@ final class PriceJobQueue
                 } elseif ($outcome === 'wait') {
                     $cursor['wait_until'] = time() + max(1, (int)($result['retry_after'] ?? 60));
                     self::checkpoint($id, $offset, $cursor, 'waiting', $message ?: 'Afventer API-kvote.');
-                    $nextAt = (int)$cursor['wait_until'];
+
                     $scheduleNext = true;
                 } elseif ($outcome === 'failed') {
                     self::checkpoint($id, $offset, $cursor, 'failed', $message ?: 'Prisjobbet kunne ikke fortsætte.');
