@@ -1,0 +1,89 @@
+/* Use the actual available admin content width, not the browser width.
+ * Below this threshold keep the existing panel above the card administration.
+ */
+.nps-price-jobs-shell {
+    container: nps-price-jobs / inline-size;
+    margin-right: 20px;
+}
+.nps-price-jobs-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+}
+.nps-price-jobs-main {
+    min-width: 0;
+}
+.nps-price-jobs-main > .wrap {
+    margin-right: 0;
+}
+.nps-price-jobs-sidebar {
+    min-width: 0;
+}
+.nps-price-jobs-sidebar #nps-price-jobs {
+    box-sizing: border-box;
+    overflow-wrap: anywhere;
+}
+.nps-price-jobs-sidebar .nps-job-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+    gap: 8px;
+}
+.nps-price-jobs-sidebar .nps-job-item {
+    min-width: 0;
+    border: 1px solid #dcdcde;
+    border-radius: 6px;
+    padding: 10px;
+}
+.nps-price-jobs-sidebar .nps-job-provider {
+    font-weight: 600;
+    margin-bottom: 4px;
+}
+.nps-price-jobs-sidebar .nps-job-set {
+    font-weight: 500;
+    margin-bottom: 4px;
+}
+.nps-price-jobs-sidebar .nps-job-state {
+    margin-bottom: 6px;
+}
+.nps-price-jobs-sidebar .nps-job-progress {
+    margin: 6px 0;
+}
+.nps-price-jobs-sidebar .nps-job-progress progress {
+    display: block;
+    width: 100%;
+    margin-bottom: 3px;
+}
+.nps-price-jobs-sidebar .nps-job-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 8px;
+}
+@container nps-price-jobs (min-width: 1420px) {
+    .nps-price-jobs-layout {
+        grid-template-columns: minmax(0, 1fr) 296px;
+        column-gap: 24px;
+    }
+    .nps-price-jobs-main {
+        grid-column: 1;
+        grid-row: 1;
+    }
+    .nps-price-jobs-sidebar {
+        grid-column: 2;
+        grid-row: 1;
+        position: sticky;
+        top: 44px;
+        align-self: start;
+        max-height: calc(100vh - 60px);
+        overflow-y: auto;
+        scrollbar-gutter: stable;
+    }
+    .nps-price-jobs-sidebar .nps-job-list {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+@media (max-width: 782px) {
+    .nps-price-jobs-shell {
+        margin-right: 10px;
+    }
+}

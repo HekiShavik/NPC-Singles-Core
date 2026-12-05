@@ -97,6 +97,10 @@ final class AdminHub
         }
 
         [$section, $gameId, $area] = $this->resolveRequest();
+        if ($section === 'bulk') {
+            $path = NPS_CORE_DIR . 'assets/price-jobs-layout.css';
+            wp_enqueue_style('nps-price-jobs-layout', NPS_CORE_URL . 'assets/price-jobs-layout.css', [], filemtime($path));
+        }
         $fallbackRouter = $this->rememberedRouter();
         $router = $this->routers[$gameId] ?? null;
 
@@ -154,6 +158,18 @@ final class AdminHub
             );
         }
         echo '</nav>';
+
+        if ($section === 'bulk' && $router instanceof AdminRouter) {
+            echo '</div>';
+            echo '<div class="nps-price-jobs-shell"><div class="nps-price-jobs-layout">';
+            echo '<aside class="nps-price-jobs-sidebar" aria-label="Baggrundsopgaver">';
+            PriceJobsPanel::render(true);
+            echo '</aside><div class="nps-price-jobs-main">';
+            $router->renderBulk();
+            echo '</div></div></div>';
+            return;
+        }
+
         PriceJobsPanel::render();
 
         if ($section === 'settings') {

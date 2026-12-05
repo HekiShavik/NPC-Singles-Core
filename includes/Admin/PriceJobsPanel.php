@@ -26,7 +26,7 @@ final class PriceJobsPanel
         wp_send_json_success(['jobs'=>PriceJobQueue::overview(), 'available'=>PriceJobQueue::available()]);
     }
 
-    public static function render(): void
+    public static function render(bool $compact = false): void
     {
         if (!current_user_can('manage_woocommerce')) return;
         $nonce = wp_create_nonce('nps_price_jobs');
@@ -44,6 +44,7 @@ final class PriceJobsPanel
             const count = document.getElementById('nps-price-job-count');
             const nonce = <?php echo wp_json_encode($nonce); ?>;
             const url = <?php echo wp_json_encode(admin_url('admin-ajax.php')); ?>;
+            const compact = <?php echo $compact ? 'true' : 'false'; ?>;
             let busy = false;
             const labels = {pending:'I kø',running:'Kører',paused:'Pauset',waiting:'Afventer',failed:'Fejlet',completed:'Fuldført',cancelled:'Annulleret'};
             const terminal = s => s === 'completed' || s === 'cancelled';
@@ -61,7 +62,50 @@ final class PriceJobsPanel
                 if (!data.available) fragment.append(el('p','Action Scheduler er ikke tilgængelig. Job kan ikke afvikles.'));
                 if (!active.length) fragment.append(el('p','Ingen aktive prisjobs.'));
                 const head = new Set();
+                function actionButton(job, label, operation) {
+                    const button = el('button',label);
+                    button.type = 'button';
+                    button.className = 'button button-small';
+                    button.dataset.operation = operation;
+                    button.dataset.job = String(job.id);
+                    return button;
+                }
+                function renderCompactJobs(items, parent, showControls) {
+                    const list = el('div'); list.className = 'nps-job-list';
+                    for (const job of items) {
+                        const item = el('div'); item.className = 'nps-job-item';
+                        const provider = el('div',job.provider_name); provider.className = 'nps-job-provider';
+                        const set = el('div',[job.game_name,job.set_name].filter(Boolean).join(' – ')); set.className = 'nps-job-set';
+                        const state = el('div',labels[job.status] || job.status); state.className = 'nps-job-state';
+                        const first = !head.has(job.provider_id);
+                        if (showControls) head.add(job.provider_id);
+                        if (showControls && first && ['paused','failed','waiting'].includes(job.status)) {
+                            const sub = el('div','Blokerer næste job'); sub.className = 'description'; state.append(sub);
+                        }
+                        if (job.message) {
+                            const msg = el('div',job.message); msg.className = 'description'; state.append(msg);
+                        }
+                        const progress = el('div'); progress.className = 'nps-job-progress';
+                        const bar = el('progress'); bar.max = Math.max(1,Number(job.total)); bar.value = Number(job.current);
+                        bar.setAttribute('aria-label','Behandlede kort');
+                        progress.append(bar,el('div',job.current + ' / ' + job.total + ' kort behandlet'));
+                        item.append(provider,set,state,progress);
+                        if (showControls) {
+                            const controls = el('div'); controls.className = 'nps-job-actions';
+                            if (['paused','failed'].includes(job.status)) controls.append(actionButton(job,'Fortsæt','resume'));
+                            else controls.append(actionButton(job,'Pause','pause'));
+                            controls.append(actionButton(job,'Annuller','cancel'));
+                            item.append(controls);
+                        }
+                        list.append(item);
+                    }
+                    parent.append(list);
+                }
                 function renderJobs(items, parent, showControls) {
+                    if (compact) {
+                        renderCompactJobs(items,parent,showControls);
+                        return;
+                    }
                     const table = el('table'); table.className = 'widefat striped';
                     const header = el('thead'); const tr = el('tr');
                     ['Prisudbyder','Spil / sæt','Status','Fremdrift','Handling'].forEach(label => tr.append(el('th',label)));
