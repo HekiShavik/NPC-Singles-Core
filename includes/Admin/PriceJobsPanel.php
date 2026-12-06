@@ -46,12 +46,33 @@ final class PriceJobsPanel
             const url = <?php echo wp_json_encode(admin_url('admin-ajax.php')); ?>;
             const compact = <?php echo $compact ? 'true' : 'false'; ?>;
             let busy = false;
+            let previousJobs = null;
             const labels = {pending:'I kø',running:'Kører',paused:'Pauset',waiting:'Afventer',failed:'Fejlet',completed:'Fuldført',cancelled:'Annulleret'};
             const terminal = s => s === 'completed' || s === 'cancelled';
             function el(tag, text) {
                 const node = document.createElement(tag);
                 if (text !== undefined) node.textContent = text;
                 return node;
+            }
+            function notifyPriceChanges(jobs) {
+                const next = new Map(jobs.map(job => [String(job.id), job]));
+                if (previousJobs !== null) {
+                    const changed = [];
+                    for (const [id, job] of next) {
+                        const old = previousJobs.get(id);
+                        if (['completed','cancelled','failed','paused'].includes(job.status)
+                            && (!old || old.status !== job.status || old.current !== job.current)) {
+                            if (Number(job.current) > 0) changed.push(job);
+                        }
+                    }
+                    // Recent history is bounded. An active job that disappears
+                    // between polls may already have fallen out of that history.
+                    for (const [id, job] of previousJobs) {
+                        if (!terminal(job.status) && !next.has(id)) changed.push(job);
+                    }
+                    if (changed.length) document.dispatchEvent(new CustomEvent('nps-price-jobs-changed', {detail: changed}));
+                }
+                previousJobs = next;
             }
             function render(data) {
                 const jobs = Array.isArray(data.jobs) ? data.jobs : [];
@@ -154,6 +175,7 @@ final class PriceJobsPanel
                     renderJobs(recent, history, false); fragment.append(history);
                 }
                 content.replaceChildren(fragment);
+                notifyPriceChanges(jobs);
             }
             async function refresh(operation = '', job = '') {
                 if (busy) return;
