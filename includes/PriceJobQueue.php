@@ -295,6 +295,8 @@ final class PriceJobQueue
                 'id' => (int)$row['id'],
                 'provider_id' => (string)$row['provider_id'],
                 'provider_name' => (string)($context['provider_name'] ?? $row['provider_id']),
+                'game_id' => (string)($context['game_id'] ?? ''),
+                'set_id' => (string)($context['set_id'] ?? ''),
                 'game_name' => (string)($context['game_name'] ?? $context['game_id'] ?? ''),
                 'set_name' => (string)($context['set_name'] ?? $context['set_id'] ?? ''),
                 'status' => (string)$row['status'],
