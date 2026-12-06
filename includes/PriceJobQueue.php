@@ -216,10 +216,13 @@ final class PriceJobQueue
     private static function checkpoint(int $id, int $offset, array $cursor, string $status, string $message): void
     {
         global $wpdb;
-        $wpdb->query($wpdb->prepare(
-            'UPDATE ' . self::table() . " SET progress_current=%d, cursor=%s, status=CASE WHEN status='running' THEN %s ELSE status END, last_error=%s, updated_at=%s WHERE id=%d",
+        $saved = $wpdb->query($wpdb->prepare(
+            'UPDATE ' . self::table() . " SET progress_current=%d, `cursor`=%s, status=CASE WHEN status='running' THEN %s ELSE status END, last_error=%s, updated_at=%s WHERE id=%d",
             $offset, wp_json_encode($cursor), $status, sanitize_textarea_field($message), gmdate('Y-m-d H:i:s'), $id
         ));
+        if ($saved === false) {
+            throw new \RuntimeException('Kunne ikke gemme prisjobbets fremdrift: ' . $wpdb->last_error);
+        }
     }
 
     /**
@@ -258,9 +261,12 @@ final class PriceJobQueue
     {
         global $wpdb;
         $row = $wpdb->get_row($wpdb->prepare(
-            'SELECT status, progress_current, progress_total, cursor FROM ' . self::table() . " WHERE id=%d AND job_key LIKE 'price:%%'",
+            'SELECT status, progress_current, progress_total, `cursor` FROM ' . self::table() . " WHERE id=%d AND job_key LIKE 'price:%%'",
             $id
         ), ARRAY_A);
+        if ($wpdb->last_error !== '') {
+            throw new \RuntimeException('Kunne ikke læse det forudgående prisjob: ' . $wpdb->last_error);
+        }
         if (!$row || $offset < 0 || $offset >= (int)$row['progress_total']) {
             return ['state'=>'missing', 'usable'=>false];
         }
