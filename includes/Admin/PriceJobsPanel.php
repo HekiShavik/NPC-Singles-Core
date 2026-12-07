@@ -10,6 +10,15 @@ final class PriceJobsPanel
     public static function boot(): void
     {
         add_action('wp_ajax_nps_price_jobs_overview', [self::class, 'ajax']);
+        add_action('wp_ajax_nps_price_jobs_drive', [self::class, 'drive']);
+    }
+
+    public static function drive(): void
+    {
+        check_ajax_referer('nps_price_jobs', 'nonce');
+        if (!current_user_can('manage_woocommerce')) wp_send_json_error(['message'=>'Ingen adgang.'], 403);
+        $providerId = sanitize_key((string)($_POST['provider_id'] ?? ''));
+        wp_send_json_success(['attempted'=>PriceJobQueue::driveReady($providerId)]);
     }
 
     public static function ajax(): void
@@ -46,6 +55,14 @@ final class PriceJobsPanel
             const url = <?php echo wp_json_encode(admin_url('admin-ajax.php')); ?>;
             const compact = <?php echo $compact ? 'true' : 'false'; ?>;
             let busy = false;
+            let driving = false;
+            let lastDriven = '';
+            let pollTimer = null;
+            let pollSoon = false;
+            let fastUntil = 0;
+            let lastJobs = [];
+            const ACTIVE_POLL_MS = 2000;
+            const IDLE_POLL_MS = 20000;
             let previousJobs = null;
             const labels = {pending:'I kø',running:'Kører',paused:'Pauset',waiting:'Afventer',failed:'Fejlet',completed:'Fuldført',cancelled:'Annulleret'};
             const terminal = s => s === 'completed' || s === 'cancelled';
@@ -177,18 +194,79 @@ final class PriceJobsPanel
                 content.replaceChildren(fragment);
                 notifyPriceChanges(jobs);
             }
+            function providerHeads(jobs) {
+                const heads = new Map();
+                for (const job of jobs) {
+                    if (!terminal(job.status) && !heads.has(job.provider_id)) heads.set(job.provider_id, job);
+                }
+                return Array.from(heads.values());
+            }
+            function clearPoll() {
+                if (pollTimer !== null) window.clearTimeout(pollTimer);
+                pollTimer = null;
+            }
+            function schedulePoll(delay) {
+                clearPoll();
+                if (document.hidden) return;
+                pollTimer = window.setTimeout(() => {
+                    pollTimer = null;
+                    refresh();
+                }, delay);
+            }
+            function nextPollDelay() {
+                const working = providerHeads(lastJobs).some(job => ['pending','running'].includes(job.status));
+                return working || Date.now() < fastUntil ? ACTIVE_POLL_MS : IDLE_POLL_MS;
+            }
+            function wake(fast = false) {
+                if (fast) fastUntil = Date.now() + IDLE_POLL_MS;
+                if (document.hidden) return;
+                if (busy) { pollSoon = true; return; }
+                schedulePoll(0);
+            }
+            async function drive(jobs) {
+                if (driving || document.hidden) return;
+                const ready = providerHeads(jobs).filter(job => ['pending','running','waiting'].includes(job.status));
+                if (!ready.length) return;
+                const previous = ready.findIndex(job => job.provider_id === lastDriven);
+                const provider = ready[(previous + 1) % ready.length].provider_id;
+                lastDriven = provider;
+                driving = true;
+                try {
+                    const params = new URLSearchParams({action:'nps_price_jobs_drive',nonce,provider_id:provider});
+                    const response = await fetch(url,{method:'POST',credentials:'same-origin',body:params});
+                    const json = await response.json();
+                    if (!json.success) throw new Error('Prisjob kunne ikke startes.');
+                } catch (error) {
+                    console.warn('Singles: prisjob', error);
+                } finally {
+                    driving = false;
+                }
+            }
             async function refresh(operation = '', job = '') {
                 if (busy) return;
+                clearPoll();
                 busy = true;
                 try {
                     const params = new URLSearchParams({action:'nps_price_jobs_overview',nonce,operation,job_id:job});
                     const response = await fetch(url,{method:'POST',credentials:'same-origin',body:params});
                     const json = await response.json();
                     if (!json.success) throw new Error(json.data && json.data.message || 'Jobstatus kunne ikke hentes.');
+                    const jobs = Array.isArray(json.data.jobs) ? json.data.jobs : [];
+                    if (fastUntil && jobs.some(job => !lastJobs.some(old => old.id === job.id))) fastUntil = 0;
+                    lastJobs = jobs;
                     render(json.data);
+                    if (json.data.available) {
+                        if (!operation) drive(lastJobs);
+                        else if (operation === 'resume' || operation === 'cancel') pollSoon = true;
+                    } else lastJobs = [];
                     note.textContent = 'Pause og annullering stopper efter den igangværende arbejdsenhed. Allerede hentede data beholdes.';
                 } catch (error) { note.textContent = error.message || 'Kunne ikke opdatere jobstatus.'; }
-                finally { busy = false; }
+                finally {
+                    busy = false;
+                    const delay = pollSoon ? 0 : nextPollDelay();
+                    pollSoon = false;
+                    schedulePoll(delay);
+                }
             }
             panel.addEventListener('click', event => {
                 const button = event.target.closest('button[data-operation]');
@@ -197,9 +275,22 @@ final class PriceJobsPanel
                 if (operation === 'cancel' && !window.confirm('Annuller jobbet? Allerede hentede data beholdes.')) return;
                 refresh(operation,button.dataset.job);
             });
-            refresh();
-            window.setInterval(() => { if (!document.hidden) refresh(); },5000);
-            document.addEventListener('visibilitychange',() => { if (!document.hidden) refresh(); });
+            // All five current game plugins use the same bulk-action ID suffixes.
+            // Wake before the enqueue request, then poll quickly for a bounded
+            // period so even a slow enqueue is noticed without changing the games.
+            document.addEventListener('click', event => {
+                const button = event.target.closest('button[id$="_bulk_apply"]');
+                if (!button || button.disabled) return;
+                const action = document.getElementById(button.id.replace(/_bulk_apply$/, '_bulk_action'));
+                if (action && action.value === 'pricing_warm') wake(true);
+            }, true);
+            // Explicit notification for future integrations.
+            document.addEventListener('nps-price-jobs-enqueued', () => wake(true));
+            document.addEventListener('visibilitychange', () => {
+                if (document.hidden) clearPoll();
+                else wake();
+            });
+            wake();
         })();
         </script>
         <?php
