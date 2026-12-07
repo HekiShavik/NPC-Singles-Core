@@ -251,7 +251,9 @@ final class PriceJobsPanel
                     const response = await fetch(url,{method:'POST',credentials:'same-origin',body:params});
                     const json = await response.json();
                     if (!json.success) throw new Error(json.data && json.data.message || 'Jobstatus kunne ikke hentes.');
-                    lastJobs = Array.isArray(json.data.jobs) ? json.data.jobs : [];
+                    const jobs = Array.isArray(json.data.jobs) ? json.data.jobs : [];
+                    if (fastUntil && jobs.some(job => !lastJobs.some(old => old.id === job.id))) fastUntil = 0;
+                    lastJobs = jobs;
                     render(json.data);
                     if (json.data.available) {
                         if (!operation) drive(lastJobs);
