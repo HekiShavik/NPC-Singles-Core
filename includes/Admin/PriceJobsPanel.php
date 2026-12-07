@@ -10,6 +10,15 @@ final class PriceJobsPanel
     public static function boot(): void
     {
         add_action('wp_ajax_nps_price_jobs_overview', [self::class, 'ajax']);
+        add_action('wp_ajax_nps_price_jobs_drive', [self::class, 'drive']);
+    }
+
+    public static function drive(): void
+    {
+        check_ajax_referer('nps_price_jobs', 'nonce');
+        if (!current_user_can('manage_woocommerce')) wp_send_json_error(['message'=>'Ingen adgang.'], 403);
+        $providerId = sanitize_key((string)($_POST['provider_id'] ?? ''));
+        wp_send_json_success(['attempted'=>PriceJobQueue::driveReady($providerId)]);
     }
 
     public static function ajax(): void
@@ -46,6 +55,8 @@ final class PriceJobsPanel
             const url = <?php echo wp_json_encode(admin_url('admin-ajax.php')); ?>;
             const compact = <?php echo $compact ? 'true' : 'false'; ?>;
             let busy = false;
+            let driving = false;
+            let lastDriven = '';
             let previousJobs = null;
             const labels = {pending:'I kø',running:'Kører',paused:'Pauset',waiting:'Afventer',failed:'Fejlet',completed:'Fuldført',cancelled:'Annulleret'};
             const terminal = s => s === 'completed' || s === 'cancelled';
@@ -177,6 +188,29 @@ final class PriceJobsPanel
                 content.replaceChildren(fragment);
                 notifyPriceChanges(jobs);
             }
+            async function drive(jobs) {
+                if (driving || document.hidden) return;
+                const heads = new Map();
+                for (const job of jobs) {
+                    if (!terminal(job.status) && !heads.has(job.provider_id)) heads.set(job.provider_id, job);
+                }
+                const ready = Array.from(heads.values()).filter(job => ['pending','running','waiting'].includes(job.status));
+                if (!ready.length) return;
+                const previous = ready.findIndex(job => job.provider_id === lastDriven);
+                const provider = ready[(previous + 1) % ready.length].provider_id;
+                lastDriven = provider;
+                driving = true;
+                try {
+                    const params = new URLSearchParams({action:'nps_price_jobs_drive',nonce,provider_id:provider});
+                    const response = await fetch(url,{method:'POST',credentials:'same-origin',body:params});
+                    const json = await response.json();
+                    if (!json.success) throw new Error('Prisjob kunne ikke startes.');
+                } catch (error) {
+                    console.warn('Singles: prisjob', error);
+                } finally {
+                    driving = false;
+                }
+            }
             async function refresh(operation = '', job = '') {
                 if (busy) return;
                 busy = true;
@@ -186,6 +220,7 @@ final class PriceJobsPanel
                     const json = await response.json();
                     if (!json.success) throw new Error(json.data && json.data.message || 'Jobstatus kunne ikke hentes.');
                     render(json.data);
+                    if (!operation && json.data.available) drive(Array.isArray(json.data.jobs) ? json.data.jobs : []);
                     note.textContent = 'Pause og annullering stopper efter den igangværende arbejdsenhed. Allerede hentede data beholdes.';
                 } catch (error) { note.textContent = error.message || 'Kunne ikke opdatere jobstatus.'; }
                 finally { busy = false; }
