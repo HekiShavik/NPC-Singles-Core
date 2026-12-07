@@ -113,6 +113,23 @@ final class PriceJobQueue
     }
 
     /**
+     * Admin polling can drive a due provider lane without waiting for WP-Cron.
+     * run() still owns the provider lock, FIFO, controls and checkpointing.
+     */
+    public static function driveReady(string $providerId): bool
+    {
+        if (!self::available()) return false;
+        $providerId = sanitize_key($providerId);
+        if ($providerId === '' || strlen($providerId) > 64) return false;
+        $head = self::head($providerId);
+        if (!$head || in_array($head['status'], ['paused','failed'], true)) return false;
+        $cursor = self::decode($head['cursor']);
+        if ((int)($cursor['wait_until'] ?? 0) > time()) return false;
+        self::run($providerId);
+        return true;
+    }
+
+    /**
      * Handler: apply_filters('nps_core_price_job_step', null, $providerId, $items, $context, $offset).
      * Return ['status'=>'ok', 'consumed'=>N, 'counts'=>[...], 'outcomes'=>[...], 'message'=>'...'],
      * with optional boolean outcomes indicating usable prices for each consumed item,
