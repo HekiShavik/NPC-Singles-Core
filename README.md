@@ -90,3 +90,10 @@ Next stages: isolate explicitly triggered migration in a removable module; updat
 - A separate GitHub Actions workflow installs a disposable WordPress and WooCommerce with MySQL and exercises priced, unpriced, draft, scheduled-sale, rollback and stale-source fixtures. It uses current upstream releases; test environment is not the production plugin stack.
 - The SQL transaction and cache flush in this prototype are for the isolated integration database only. They are NOT a production atomicity or concurrency guarantee. Production execution requires a durable recovery design, writer/checkout exclusion, verification of storage engines and plugin hooks/caches, and updated consumers.
 - Remove this experiment and integration fixture with the migration module once the production implementation has replaced them.
+
+## 0.9.0-alpha.8 — historical condition reclassification preview
+
+- Permanent read-only `InventoryHistory::previewConditionReclassification()` plans moving the net positive quantities of a legacy normal transaction from migrated NM stock to a requested condition. The original stored lines are read without compaction. Existing target stock is retained; missing target variants are represented explicitly.
+- Rejects rolled-back or already-linked transactions, negative/deletion lines, inconsistent identities or quantity chains, invalid variant references and insufficient NM stock. Later observed history or changed current stock requires confirmation; no individual specimen identity can be inferred.
+- Pure planner tests exercise stock conservation, missing/existing variants, conflicts and confirmation. No admin button, actual stock writes, price updates or history writes in this iteration.
+- IMPORTANT: existing normal transactions may remain appendable indefinitely for the same set. The future writer must seal the source against appending and compaction, coordinate rollback/reversal and atomically persist the correction. Revalidate under exclusion before every write. No automatic reclassification or hardcoded transaction IDs.
