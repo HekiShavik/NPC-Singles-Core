@@ -1,0 +1,91 @@
+<?php
+namespace NPS\Core\Migration\ConditionMigration;
+
+if (!defined('ABSPATH')) exit;
+
+/** Temporary admin entry point. Remove the entire module after migration. */
+final class PreflightPage
+{
+    private const SLUG = 'nps-condition-preflight';
+
+    public static function boot(): void
+    {
+        add_action('admin_menu', static function (): void {
+            add_management_page(
+                'Singles – standmigrering',
+                'Singles – standmigrering',
+                'manage_woocommerce',
+                self::SLUG,
+                [self::class, 'render']
+            );
+        });
+    }
+
+    public static function render(): void
+    {
+        if (!current_user_can('manage_woocommerce')) wp_die('Ingen adgang.');
+        $after = isset($_GET['after']) && is_scalar($_GET['after']) ? max(0, (int)$_GET['after']) : 0;
+        $scan = isset($_GET['scan']) && $_GET['scan'] === '1';
+
+        echo '<div class="wrap"><h1>Singles – forhåndskontrol af standmigrering</h1>';
+        echo '<p>Læs eksisterende produkter i blokke på 50. Ingen produkter, priser, lager eller attributter ændres. Ikke en migreringsgodkendelse.</p>';
+        echo '<p>Omfatter registrerede spils historiske metadata og generiske Singles-metadata. Papirkurv og auto-kladder er udeladt.</p>';
+        echo '<p><strong>Aktivering er ikke tilgængelig.</strong> Globale dubletter, eksisterende ordrer, historik, øvrige plugins og samtidige lageroperationer skal kontrolleres særskilt.</p>';
+        $start = add_query_arg(['page' => self::SLUG, 'scan' => '1'], admin_url('tools.php'));
+        echo '<p><a class="button button-primary" href="' . esc_url($start) . '">Start fra begyndelsen</a></p>';
+
+        if ($scan) {
+            try {
+                $result = Preflight::scan($after);
+                self::renderRows($result['rows']);
+                if ($result['next'] !== null) {
+                    $next = add_query_arg('after', $result['next'], $start);
+                    echo '<p><a class="button button-primary" href="' . esc_url($next) . '">Næste 50 produkter</a></p>';
+                } else {
+                    echo '<p>Slut på den aktuelle produktliste. Dette er ikke en låst snapshot.</p>';
+                }
+            } catch (\Throwable $e) {
+                echo '<div class="notice notice-error"><p>' . esc_html($e->getMessage()) . '</p></div>';
+            }
+        }
+        echo '</div>';
+    }
+
+    private static function renderRows(array $rows): void
+    {
+        $counts = ['candidate' => 0, 'existing_variable' => 0, 'review' => 0];
+        foreach ($rows as $row) ++$counts[$row['status']];
+        echo '<p>Denne blok: ' . esc_html((string)count($rows)) . ' produkter. '
+            . esc_html((string)$counts['candidate']) . ' simple kandidater, '
+            . esc_html((string)$counts['existing_variable']) . ' eksisterende variable, '
+            . esc_html((string)$counts['review']) . ' til gennemgang.</p>';
+        if (!$rows) return;
+        echo '<table class="widefat striped"><thead><tr>';
+        foreach (['Produkt-ID', 'Spil / kort', 'Finish / sprog', 'SKU', 'Lager', 'Normalpris / tilbud', 'Forhåndskontrol'] as $heading) {
+            echo '<th>' . esc_html($heading) . '</th>';
+        }
+        echo '</tr></thead><tbody>';
+        foreach ($rows as $row) {
+            $id = (int)$row['id'];
+            $url = get_edit_post_link($id, 'raw');
+            $product = $url ? '<a href="' . esc_url($url) . '">' . esc_html((string)$id) . '</a>' : esc_html((string)$id);
+            echo '<tr><td>' . $product . '</td>';
+            $labels = [
+                'candidate' => 'Simpel kandidat (ikke godkendt)',
+                'existing_variable' => 'Eksisterende variabel – ikke kandidat',
+                'review' => 'Kræver gennemgang',
+            ];
+            $cells = [
+                $row['game'] . ' / ' . $row['card_id'],
+                $row['finish'] . ' / ' . $row['language'],
+                $row['sku'],
+                $row['stock'] === null ? '—' : (string)$row['stock'],
+                $row['regular_price'] . ' / ' . $row['sale_price'],
+                $labels[$row['status']] . ($row['issues'] ? ': ' . implode('; ', $row['issues']) : ''),
+            ];
+            foreach ($cells as $cell) echo '<td>' . esc_html((string)$cell) . '</td>';
+            echo '</tr>';
+        }
+        echo '</tbody></table>';
+    }
+}
