@@ -16,4 +16,6 @@ jobs:
           find includes tests -name '*.php' -print0 | xargs -0 -n1 php -l
           php -l np-singles-core.php
       - name: Condition model contract tests
-        run: php tests/condition-foundation.php
+        run: |
+          php tests/condition-foundation.php
+          php tests/condition-writer.php
