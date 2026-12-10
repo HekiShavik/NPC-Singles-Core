@@ -33,3 +33,13 @@ Game integrations remain responsible for their own API/data source, card normali
 - Fælles persistens til resumable syncjobs med cursor/checkpoint og statuser som fx `paused_quota`.
 - Provider resources kan markeres `missing`, `incomplete` eller `complete`; komplette resources får ingen automatisk recheck-dato.
 - Offentlige Core-funktioner til provider-registrering, credentials, quota-check, requestlog, raw storage, syncjobs og resource-state.
+
+## 0.9.0-alpha.1 — condition foundation
+
+- Shared `Condition` vocabulary: NM, EX, GD, LP, PL, PO (stored as lowercase term slugs in `pa_condition`, display name Stand).
+- Read-only `ConditionProducts` resolver: identity lives on the parent, stock on the matching child; existing simple singles resolve as NM until migrated. Callers must identify singles before using the resolver.
+- Finish remains part of the parent product identity, not a variation attribute. Only condition may be a variation attribute. Missing, ambiguous and wildcard variations are not silently resolved to another condition.
+- No hooks, DB writes, attribute provisioning, migration, import/UI changes or deployment activation in this iteration.
+- Standalone contract tests: `php tests/condition-foundation.php`. These use test doubles, not an actual WooCommerce installation.
+
+Next stages: isolate explicitly triggered migration in a removable module; update game plugins, import, stock history and pricing to use condition variants before migrating production. Preserve parent IDs and historical references. Do not activate migration before all consumers support variable products.
