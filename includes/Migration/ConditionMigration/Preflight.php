@@ -57,10 +57,11 @@ final class Preflight
         if ($wpdb->last_error) throw new \RuntimeException('Kunne ikke læse eksisterende varianter.');
         $children = array_fill_keys(array_map('intval', $children), true);
 
+        $orderReferences = OrderReferences::forProducts($ids);
         $rows = [];
         foreach ($ids as $id) {
             try {
-                $rows[] = self::inspect($id, $providers, isset($children[$id]));
+                $rows[] = self::inspect($id, $providers, isset($children[$id]), isset($orderReferences[$id]));
             } catch (\Throwable $e) {
                 $rows[] = [
                     'id' => $id, 'game' => '', 'card_id' => '', 'finish' => '', 'language' => '',
@@ -72,7 +73,7 @@ final class Preflight
         return ['rows' => $rows, 'next' => $more ? (int)end($ids) : null];
     }
 
-    private static function inspect(int $id, array $providers, bool $hasChildren): array
+    private static function inspect(int $id, array $providers, bool $hasChildren, bool $hasOrderReferences): array
     {
         $identity = self::identity(get_post_meta($id), $providers);
         $product = wc_get_product($id);
@@ -113,6 +114,7 @@ final class Preflight
             $skuOwner = $sku === '' ? 0 : (int)wc_get_product_id_by_sku($sku);
             $issues = array_merge($issues, self::simpleIssues([
                 'has_children' => $hasChildren,
+                'has_order_references' => $hasOrderReferences,
                 'attribute_conflict' => $attributeConflict,
                 'manage_stock' => $product->get_manage_stock('edit'),
                 'stock' => $stock,
@@ -198,6 +200,7 @@ final class Preflight
     {
         $issues = [];
         if ($p['has_children']) $issues[] = 'UNEXPECTED_CHILDREN';
+        if (!empty($p['has_order_references'])) $issues[] = 'EXISTING_ORDER_REFERENCES';
         if ($p['attribute_conflict']) $issues[] = 'EXISTING_VARIATION_ATTRIBUTE';
         if (!$p['manage_stock']) $issues[] = 'STOCK_NOT_MANAGED';
         if (!self::validStock($p['stock'])) $issues[] = 'INVALID_STOCK_QUANTITY';
