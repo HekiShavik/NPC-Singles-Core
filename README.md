@@ -51,3 +51,12 @@ Next stages: isolate explicitly triggered migration in a removable module; updat
 - Preserves non-variation product attributes and existing variation stock/prices. No automatic import, migration, or provisioning hooks. No live products are touched by installing this build.
 - Standalone writer contract test: `php tests/condition-writer.php`. These tests use test doubles; actual WooCommerce integration testing is still required.
 - The future removable migration module must coordinate stock transfer, historical order references, SKU transfer, and crash recovery separately. Do not run migration until all existing consumers are variant-aware.
+
+## 0.9.0-alpha.3 — removable migration preflight
+
+- Read-only page under Værktøjer > Singles – standmigrering, accessible to manage_woocommerce. Nothing runs until the user opens a scan.
+- Bounded keyset batches of 50 product IDs; recognizes generic and all currently registered game-specific legacy metadata. Excludes trash/auto-drafts, never treats variable products as simple migration candidates.
+- Reports identity conflicts, missing fields, unsupported product types, unexpected child records, variation attributes, stock configuration, SKU lookup conflicts and invalid prices. A candidate is NOT a migration approval. Existing variable products are separately reported; this is not a full integrity audit.
+- No migration, attributes, product writes, persistent options or checkpoints. Cross-batch duplicates, orphaned products without identity metadata, historical orders/refunds, price schedules, concurrent changes and other consumers need separate checks. The scan is not a snapshot.
+- Temporary code lives entirely in `includes/Migration/ConditionMigration/` with one boot call. Remove the module, its test and the boot call after migration and verification.
+- Standalone pure checks: `php tests/condition-migration-preflight.php`. Live WordPress/WooCommerce validation remains outstanding.

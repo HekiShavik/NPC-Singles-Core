@@ -19,3 +19,4 @@ jobs:
         run: |
           php tests/condition-foundation.php
           php tests/condition-writer.php
+          php tests/condition-migration-preflight.php

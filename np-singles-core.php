@@ -2,13 +2,13 @@
 /**
  * Plugin Name: NP Singles Core
  * Description: Fælles kerne og registry for NP Singles-integrationer til WooCommerce.
- * Version: 0.9.0-alpha.2
+ * Version: 0.9.0-alpha.3
  * Requires Plugins: woocommerce
  */
 
 if (!defined('ABSPATH')) exit;
 
-define('NPS_CORE_VERSION', '0.9.0-alpha.2');
+define('NPS_CORE_VERSION', '0.9.0-alpha.3');
 define('NPS_CORE_DIR', plugin_dir_path(__FILE__));
 define('NPS_CORE_URL', plugin_dir_url(__FILE__));
 require_once NPS_CORE_DIR . 'includes/PublicApi.php';
@@ -47,6 +47,8 @@ add_action('plugins_loaded', function () {
     \NPS\Core\Admin\ImageRepairHealth::boot();
     \NPS\Core\Admin\LocalCardSearchTool::boot();
     \NPS\Core\Admin\SetPickerEnhancements::boot();
+    // Temporary module; remove this line with Migration/ConditionMigration.
+    \NPS\Core\Migration\ConditionMigration\PreflightPage::boot();
 
     /**
      * Fires when NP Singles Core is ready and game integrations may register.
