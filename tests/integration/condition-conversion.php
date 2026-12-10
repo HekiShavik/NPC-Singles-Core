@@ -155,4 +155,57 @@ $nm->set_stock_quantity(2);
 $nm->save();
 verify($history->previewConditionReclassification($txId, 'LP')['eligible'], false, 'insufficient NM blocks');
 verify((int)$wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->prefix}fixture_inventory_transactions"), 1, 'preview never creates transactions');
-echo "Real WooCommerce condition conversion and history preview tests passed (WC " . WC_VERSION . ").\n";
+// Execute the correction with existing LP stock in the disposable DB.
+$nm->set_stock_quantity(7);
+$nm->save();
+$approved = $history->previewConditionReclassification($txId, 'LP');
+$txTable = $wpdb->prefix . 'fixture_inventory_transactions';
+$lineTable = $wpdb->prefix . 'fixture_inventory_transaction_lines';
+$originalTx = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$txTable} WHERE id=%d",$txId),ARRAY_A);
+$originalLines = $wpdb->get_results($wpdb->prepare("SELECT * FROM {$lineTable} WHERE transaction_id=%d ORDER BY id",$txId),ARRAY_A);
+try {
+    $history->applyConditionReclassificationForTest($txId,'LP',$approved,false,static function(): void {
+        throw new RuntimeException('injected correction failure');
+    });
+    throw new LogicException('Expected injected correction failure');
+} catch (RuntimeException $e) {
+    verify($e->getMessage(),'injected correction failure','correction failure injection');
+}
+verify(wc_get_product($nmId)->get_stock_quantity(),7,'correction rollback restores NM');
+verify(wc_get_product($lp->get_id())->get_stock_quantity(),2,'correction rollback restores LP');
+verify((int)$wpdb->get_var("SELECT COUNT(*) FROM {$txTable}"),1,'correction rollback removes history');
+$correctionId = $history->applyConditionReclassificationForTest($txId,'LP',$approved);
+verify(wc_get_product($nmId)->get_stock_quantity(),4,'reclassification only moves historical quantity');
+verify(wc_get_product($lp->get_id())->get_stock_quantity(),5,'LP stock retained and increased');
+$correction = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$txTable} WHERE id=%d",$correctionId),ARRAY_A);
+verify($correction['type'],'condition_change','correction type');
+verify((int)$correction['rollback_of'],$txId,'correction link');
+$correctionLines = $wpdb->get_results($wpdb->prepare("SELECT * FROM {$lineTable} WHERE transaction_id=%d ORDER BY id",$correctionId),ARRAY_A);
+verify(array_map(static fn($r)=>(int)$r['delta_qty'],$correctionLines),[-3,3],'balanced correction lines');
+verify(array_map(static fn($r)=>(int)$r['product_id'],$correctionLines),[$nmId,$lp->get_id()],'stock-bearing IDs');
+verify($history->rollbackTransaction($txId)['ok'],false,'sealed original rollback blocked');
+try {
+    $history->applyConditionReclassificationForTest($txId,'LP',$approved);
+    throw new LogicException('Expected repeat rejection');
+} catch (DomainException $e) {}
+// Same-set registration must create a new normal transaction, not append to
+// the sealed original; listing must not compact the sealed lines.
+$additional = fixture('FIX-5',1,'publish','10');
+$history->recordStockChangeForProduct($additional,0,1,'fixture');
+verify((int)$wpdb->get_var("SELECT COUNT(*) FROM {$txTable}"),3,'new normal transaction after seal');
+$history->listTransactions('',20,0,0);
+verify($wpdb->get_row($wpdb->prepare("SELECT * FROM {$txTable} WHERE id=%d",$txId),ARRAY_A),$originalTx,'original transaction unchanged');
+verify($wpdb->get_results($wpdb->prepare("SELECT * FROM {$lineTable} WHERE transaction_id=%d ORDER BY id",$txId),ARRAY_A),$originalLines,'original lines unchanged');
+
+// Missing LP variant and stale confirmation.
+$newTx = (int)$wpdb->get_var("SELECT MAX(id) FROM {$txTable}");
+$newNm = TestConverter::convert($additional,plan($additional)['fingerprint']);
+$newPreview = $history->previewConditionReclassification($newTx,'LP');
+verify($newPreview['moves'][0]['target_id'],null,'missing target');
+$newCorrection = $history->applyConditionReclassificationForTest($newTx,'LP',$newPreview,true);
+$newLp = \NPS\Core\ConditionProducts::stockProduct($additional,'LP');
+verify($newLp->get_sku(),'FIX-5-LP','experimental new SKU');
+verify($newLp->get_stock_quantity(),1,'new LP stock');
+verify($newLp->get_price('edit'),'','new LP remains unpriced');
+verify(wc_get_product($newNm)->get_stock_quantity(),0,'NM exhausted without deleting parent');
+echo "Real WooCommerce condition conversion, history preview and correction tests passed (WC " . WC_VERSION . ").\n";

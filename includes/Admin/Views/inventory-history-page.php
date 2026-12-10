@@ -25,6 +25,8 @@ $actionLabel = static function (string $action): string {
         'created_product' => 'Oprettet',
         'stock_changed' => 'Lager',
         'deleted_product' => 'Slettet',
+        'condition_stock_out' => 'Standændring (fra)',
+        'condition_stock_in' => 'Standændring (til)',
         'rollback_created_product' => 'Rollback oprettelse',
         'rollback_stock_changed' => 'Rollback lager',
         'rollback_deleted_product' => 'Rollback sletning',
@@ -116,9 +118,12 @@ $lineTitle = static function (array $line): string {
                     $txId = (int)($tx['id'] ?? 0);
                     $isRollback = (string)($tx['type'] ?? '') === 'rollback';
                     $rolledBack = trim((string)($tx['rolled_back_at'] ?? '')) !== '';
+                    $isConditionChange = (string)($tx['type'] ?? '') === 'condition_change';
+                    $conditionChangeId = (int)($tx['condition_change_id'] ?? 0);
                     $owner = (string)($tx['owner_display_name'] ?: ($tx['owner_user_login'] ?? 'Ukendt'));
                     $lines = (array)($tx['lines'] ?? []);
-                    $txTitle = $isRollback ? 'Rollback #' . $txId . (!empty($tx['rollback_of']) ? ' af #' . (int)$tx['rollback_of'] : '') : 'Transaktion #' . $txId;
+                    $txTitle = $isConditionChange ? 'Standændring #' . $txId . ' af #' . (int)$tx['rollback_of']
+                        : ($isRollback ? 'Rollback #' . $txId . (!empty($tx['rollback_of']) ? ' af #' . (int)$tx['rollback_of'] : '') : 'Transaktion #' . $txId);
                     ?>
                     <article class="<?php echo esc_attr($cssPrefix); ?>-history-page__tx" id="tx-<?php echo (int)$txId; ?>">
                         <div class="<?php echo esc_attr($cssPrefix); ?>-history-page__txhead">
@@ -137,6 +142,10 @@ $lineTitle = static function (array $line): string {
                                     <span class="<?php echo esc_attr($cssPrefix); ?>-status <?php echo esc_attr($cssPrefix); ?>-status--muted">Rullet tilbage</span>
                                 <?php elseif ($isRollback): ?>
                                     <span class="<?php echo esc_attr($cssPrefix); ?>-status <?php echo esc_attr($cssPrefix); ?>-status--muted">Rollback</span>
+                                <?php elseif ($isConditionChange): ?>
+                                    <span class="<?php echo esc_attr($cssPrefix); ?>-status">Standændring</span>
+                                <?php elseif ($conditionChangeId): ?>
+                                    <span class="<?php echo esc_attr($cssPrefix); ?>-status">Omklassificeret (#<?php echo (int)$conditionChangeId; ?>)</span>
                                 <?php else: ?>
                                     <span class="<?php echo esc_attr($cssPrefix); ?>-status">Aktiv</span>
                                     <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" onsubmit="return confirm('Rul transaktion #<?php echo (int)$txId; ?> tilbage?\n\nRollback kører kun hvis lageret stadig matcher transaktionens slutværdier.');">
