@@ -97,3 +97,11 @@ Next stages: isolate explicitly triggered migration in a removable module; updat
 - Rejects rolled-back or already-linked transactions, negative/deletion lines, inconsistent identities or quantity chains, invalid variant references and insufficient NM stock. Later observed history or changed current stock requires confirmation; no individual specimen identity can be inferred.
 - Pure planner tests exercise stock conservation, missing/existing variants, conflicts and confirmation. No admin button, actual stock writes, price updates or history writes in this iteration.
 - IMPORTANT: existing normal transactions may remain appendable indefinitely for the same set. The future writer must seal the source against appending and compaction, coordinate rollback/reversal and atomically persist the correction. Revalidate under exclusion before every write. No automatic reclassification or hardcoded transaction IDs.
+
+## 0.9.0-alpha.9 — experimental history correction and source sealing
+
+- Linked condition_change records permanently seal the original normal transaction against reuse by same-set registration, list-time compaction and legacy rollback. A future reversal must retain the audit link. The existing schema is sufficient; no migration of history rows.
+- Test-only `InventoryHistory::applyConditionReclassificationForTest()` revalidates the full approved preview and requires confirmation for observed subsequent changes. Moves exactly the historical net positive quantity, creates a missing variation if needed, and writes balanced negative/positive correction lines referencing the stock-bearing IDs and original lines. Original history remains unchanged.
+- New variant SKU convention in this experiment: original NM SKU plus uppercase condition suffix; existing SKU and price remain unchanged. New variations remain unpriced pending pricing work.
+- Real WooCommerce integration exercises existing/new targets, injected rollback, repeated execution rejection, sealed history and later same-set registration. No production action, no reversal implementation yet. SQL rollback and cache flushing are disposable-test-only; concurrency across existing writers and durable recovery remain unresolved.
+- The production history writer must replace the experimental method; unlike the temporary catalog migration module, permanent history semantics must remain.
