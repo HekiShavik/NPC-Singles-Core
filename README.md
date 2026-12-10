@@ -76,3 +76,10 @@ Next stages: isolate explicitly triggered migration in a removable module; updat
 - A deterministic fingerprint covers the captured source fields for later revalidation; it does not lock the database or certify unrelated metadata. A future executor must recheck preflight, duplicates, reservations and concurrent writes.
 - Pure plan tests cover retained SKU, quantities, pricing, schedules, draft status and changed-source detection. No live WooCommerce conversion test or write path in this build.
 - The plan, display and its tests are temporary and belong to the removable migration module.
+
+## 0.9.0-alpha.6 — catalog conflicts and stock reservations
+
+- The removable preflight checks each otherwise eligible source against all non-trashed product parents with matching stored card IDs, including products outside the displayed batch. A duplicate game/card/finish/language identity or ambiguous peer blocks the plan; no products are merged. SKU collisions are checked against both products and variations.
+- Case and whitespace differences are treated conservatively. The existing identity resolver normalizes Pokémon JP/JA. This is not an external catalogue alias reconciliation: different stored card IDs or finish aliases are not automatically considered identical. Products with no identifying metadata remain outside the scan.
+- Non-expired WooCommerce reservation records on simple candidates block migration, including orphaned records. Uses the database clock, matching WooCommerce's reservation expiration convention. DB read errors stop the scan rather than implying no conflicts.
+- These checks are temporary and read-only; a later executor must recheck them while competing writes and checkout are excluded. SQL behavior/performance must still be verified against a real WooCommerce database. Standalone tests use database doubles.

@@ -59,10 +59,11 @@ final class Preflight
         $children = array_fill_keys(array_map('intval', $children), true);
 
         $orderReferences = OrderReferences::forProducts($ids);
+        $reserved = ReservedStock::forProducts($ids);
         $rows = [];
         foreach ($ids as $id) {
             try {
-                $rows[] = self::inspect($id, $providers, isset($children[$id]), isset($orderReferences[$id]));
+                $rows[] = self::inspect($id, $providers, isset($children[$id]), isset($orderReferences[$id]), isset($reserved[$id]));
             } catch (\Throwable $e) {
                 $rows[] = [
                     'id' => $id, 'game' => '', 'card_id' => '', 'finish' => '', 'language' => '',
@@ -71,10 +72,19 @@ final class Preflight
                 ];
             }
         }
+        $catalogConflicts = CatalogConflicts::forRows($rows, $providers);
+        foreach ($rows as &$row) {
+            if (isset($catalogConflicts[$row['id']])) {
+                $row['issues'] = array_values(array_unique(array_merge($row['issues'], $catalogConflicts[$row['id']])));
+                $row['status'] = 'review';
+                $row['plan'] = null;
+            }
+        }
+        unset($row);
         return ['rows' => $rows, 'next' => $more ? (int)end($ids) : null];
     }
 
-    private static function inspect(int $id, array $providers, bool $hasChildren, bool $hasOrderReferences): array
+    private static function inspect(int $id, array $providers, bool $hasChildren, bool $hasOrderReferences, bool $hasReservedStock): array
     {
         $identity = self::identity(get_post_meta($id), $providers);
         $product = wc_get_product($id);
@@ -121,6 +131,7 @@ final class Preflight
             $issues = array_merge($issues, self::simpleIssues([
                 'has_children' => $hasChildren,
                 'has_order_references' => $hasOrderReferences,
+                'has_reserved_stock' => $hasReservedStock,
                 'attribute_conflict' => $attributeConflict,
                 'manage_stock' => $product->get_manage_stock('edit'),
                 'stock' => $stock,
@@ -209,6 +220,7 @@ final class Preflight
         $issues = [];
         if ($p['has_children']) $issues[] = 'UNEXPECTED_CHILDREN';
         if (!empty($p['has_order_references'])) $issues[] = 'EXISTING_ORDER_REFERENCES';
+        if (!empty($p['has_reserved_stock'])) $issues[] = 'RESERVED_STOCK';
         if ($p['attribute_conflict']) $issues[] = 'EXISTING_VARIATION_ATTRIBUTE';
         if (!$p['manage_stock']) $issues[] = 'STOCK_NOT_MANAGED';
         if (!self::validStock($p['stock'])) $issues[] = 'INVALID_STOCK_QUANTITY';

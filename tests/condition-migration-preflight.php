@@ -42,6 +42,7 @@ same(Preflight::simpleIssues(array_replace($p, ['stock' => 0, 'stock_status' => 
 foreach ([
     ['has_children', true, 'UNEXPECTED_CHILDREN'],
     ['has_order_references', true, 'EXISTING_ORDER_REFERENCES'],
+    ['has_reserved_stock', true, 'RESERVED_STOCK'],
     ['attribute_conflict', true, 'EXISTING_VARIATION_ATTRIBUTE'],
     ['manage_stock', false, 'STOCK_NOT_MANAGED'],
     ['stock', -1, 'INVALID_STOCK_QUANTITY'],
