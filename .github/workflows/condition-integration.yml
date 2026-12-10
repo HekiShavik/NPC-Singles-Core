@@ -1,0 +1,41 @@
+name: WooCommerce condition integration
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  conversion:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: test-root
+          MYSQL_DATABASE: wordpress
+          MYSQL_USER: wordpress
+          MYSQL_PASSWORD: wordpress-test
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping -h localhost" --health-interval=10s --health-timeout=5s --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - name: PHP and WP-CLI
+        run: |
+          php -v
+          php -m
+          curl --fail --silent --show-error --location https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar -o "$RUNNER_TEMP/wp-cli.phar"
+          php "$RUNNER_TEMP/wp-cli.phar" --info
+      - name: Disposable WordPress and WooCommerce
+        run: |
+          mkdir -p "$RUNNER_TEMP/wp"
+          wp() { php "$RUNNER_TEMP/wp-cli.phar" --path="$RUNNER_TEMP/wp" "$@"; }
+          wp core download
+          wp config create --dbname=wordpress --dbuser=wordpress --dbpass=wordpress-test --dbhost=127.0.0.1:3306
+          wp config set WP_ENVIRONMENT_TYPE local
+          wp config set NPS_CONDITION_MIGRATION_TEST_ONLY true --raw
+          wp core install --url=http://localhost --title=ConditionTest --admin_user=testadmin --admin_password=disposable-test-only --admin_email=test@example.invalid --skip-email
+          wp plugin install woocommerce --activate
+          wp plugin list
+          wp eval 'require getenv("GITHUB_WORKSPACE") . "/np-singles-core.php"; var_export(\NPS\Core\ConditionAttribute::provision());'
+          wp eval-file "$GITHUB_WORKSPACE/tests/integration/condition-conversion.php"

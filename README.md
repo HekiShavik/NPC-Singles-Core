@@ -83,3 +83,10 @@ Next stages: isolate explicitly triggered migration in a removable module; updat
 - Case and whitespace differences are treated conservatively. The existing identity resolver normalizes Pokémon JP/JA. This is not an external catalogue alias reconciliation: different stored card IDs or finish aliases are not automatically considered identical. Products with no identifying metadata remain outside the scan.
 - Non-expired WooCommerce reservation records on simple candidates block migration, including orphaned records. Uses the database clock, matching WooCommerce's reservation expiration convention. DB read errors stop the scan rather than implying no conflicts.
 - These checks are temporary and read-only; a later executor must recheck them while competing writes and checkout are excluded. SQL behavior/performance must still be verified against a real WooCommerce database. Standalone tests use database doubles.
+
+## 0.9.0-alpha.7 — experimental real WooCommerce conversion
+
+- Temporary `TestConverter` implements a one-product conversion through WooCommerce CRUD, with fresh preflight, source fingerprint revalidation, verification of the resulting NM stock/SKU/price and an explicit historical reference. It is intentionally callable only via WP-CLI in a local environment with an explicit test-only constant. No production entry point or automatic execution.
+- A separate GitHub Actions workflow installs a disposable WordPress and WooCommerce with MySQL and exercises priced, unpriced, draft, scheduled-sale, rollback and stale-source fixtures. It uses current upstream releases; test environment is not the production plugin stack.
+- The SQL transaction and cache flush in this prototype are for the isolated integration database only. They are NOT a production atomicity or concurrency guarantee. Production execution requires a durable recovery design, writer/checkout exclusion, verification of storage engines and plugin hooks/caches, and updated consumers.
+- Remove this experiment and integration fixture with the migration module once the production implementation has replaced them.
