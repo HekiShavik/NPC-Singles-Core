@@ -61,7 +61,7 @@ final class PreflightPage
             . esc_html((string)$counts['review']) . ' til gennemgang.</p>';
         if (!$rows) return;
         echo '<table class="widefat striped"><thead><tr>';
-        foreach (['Produkt-ID', 'Spil / kort', 'Finish / sprog', 'SKU', 'Lager', 'Normalpris / tilbud', 'Forhåndskontrol'] as $heading) {
+        foreach (['Produkt-ID', 'Spil / kort', 'Finish / sprog', 'SKU', 'Lager', 'Normalpris / tilbud', 'Forhåndskontrol', 'Plan (ingen ændringer)'] as $heading) {
             echo '<th>' . esc_html($heading) . '</th>';
         }
         echo '</tr></thead><tbody>';
@@ -84,7 +84,24 @@ final class PreflightPage
                 $labels[$row['status']] . ($row['issues'] ? ': ' . implode('; ', $row['issues']) : ''),
             ];
             foreach ($cells as $cell) echo '<td>' . esc_html((string)$cell) . '</td>';
-            echo '</tr>';
+            echo '<td>';
+            if (!empty($row['plan'])) {
+                $plan = $row['plan'];
+                $nm = $plan['variation'];
+                echo '<details><summary>NM: ' . esc_html((string)$nm['stock']) . ' stk.</summary>';
+                echo '<p>Behold hovedprodukt #' . esc_html((string)$id) . ' og status '
+                    . esc_html($plan['parent']['status']) . '. Flyt SKU og lager til NM.</p>';
+                echo '<p>SKU: ' . esc_html($nm['sku']) . '<br>Normalpris: '
+                    . esc_html($nm['regular_price']) . '<br>Tilbudspris: '
+                    . esc_html($nm['sale_price']) . '<br>Aktuel pris: '
+                    . esc_html($nm['observed_active_price']) . '</p>';
+                echo '<p>Tilbud fra: ' . esc_html($nm['sale_from'] === null ? '—' : wp_date('Y-m-d H:i:s', $nm['sale_from']))
+                    . '<br>Tilbud til: ' . esc_html($nm['sale_to'] === null ? '—' : wp_date('Y-m-d H:i:s', $nm['sale_to'])) . '</p>';
+                echo '</details>';
+            } else {
+                echo '—';
+            }
+            echo '</td></tr>';
         }
         echo '</tbody></table>';
     }

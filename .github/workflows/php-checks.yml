@@ -21,3 +21,4 @@ jobs:
           php tests/condition-writer.php
           php tests/condition-migration-preflight.php
           php tests/condition-order-references.php
+          php tests/condition-migration-plan.php

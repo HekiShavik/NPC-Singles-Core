@@ -4,6 +4,7 @@ namespace NPS\Core\Migration\ConditionMigration;
 use NPS\Core\Condition;
 use NPS\Core\ConditionProducts;
 use NPS\Core\Meta;
+use NPS\Core\LegacyStockReference;
 use NPS\Core\Registry;
 
 if (!defined('ABSPATH')) exit;
@@ -80,6 +81,7 @@ final class Preflight
         if (!$product) throw new \RuntimeException('WooCommerce-produktet kunne ikke læses.');
         $issues = $identity['issues'];
         $status = 'candidate';
+        $plan = null;
         $stock = $product->get_stock_quantity('edit');
 
         if ($product->is_type('variable')) {
@@ -110,6 +112,10 @@ final class Preflight
                     $attributeConflict = true;
                 }
             }
+            $source = ProductPlan::capture($product, $identity);
+            if (get_post_meta($id, LegacyStockReference::META_NM_VARIATION_ID, false)) {
+                $issues[] = 'UNEXPECTED_LEGACY_REFERENCE';
+            }
             $sku = trim($product->get_sku('edit'));
             $skuOwner = $sku === '' ? 0 : (int)wc_get_product_id_by_sku($sku);
             $issues = array_merge($issues, self::simpleIssues([
@@ -125,7 +131,8 @@ final class Preflight
                 'regular_price' => $product->get_regular_price('edit'),
                 'sale_price' => $product->get_sale_price('edit'),
                 'stock_status' => $product->get_stock_status('edit'),
-            ]));
+            ]), ProductPlan::issues($source));
+            if (!$issues) $plan = ProductPlan::build($source);
         } else {
             $issues[] = 'UNSUPPORTED_PRODUCT_TYPE:' . $product->get_type();
         }
@@ -138,6 +145,7 @@ final class Preflight
             'regular_price' => $product->get_regular_price('edit'),
             'sale_price' => $product->get_sale_price('edit'),
             'status' => $status,
+            'plan' => $plan,
             'issues' => array_values(array_unique($issues)),
         ]);
     }
