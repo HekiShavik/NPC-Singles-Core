@@ -23,3 +23,4 @@ jobs:
           php tests/condition-order-references.php
           php tests/condition-migration-plan.php
           php tests/condition-migration-catalog.php
+          php tests/condition-history-preview.php

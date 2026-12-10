@@ -332,6 +332,93 @@ class InventoryHistory
         }, (array)$rows);
     }
 
+    /**
+     * Preview a legacy transaction's condition reclassification. Reads the
+     * original stored lines without invoking the existing compaction routine.
+     * No write path: a future executor must seal the original transaction,
+     * revalidate the preview and move stock/history atomically.
+     */
+    public function previewConditionReclassification(int $transactionId, string $target): array
+    {
+        global $wpdb;
+        if ($transactionId <= 0) throw new \InvalidArgumentException('Ugyldig transaktion.');
+        $tx = $wpdb->get_row($wpdb->prepare(
+            "SELECT * FROM {$this->transactionsTable} WHERE id = %d", $transactionId
+        ), ARRAY_A);
+        if ($wpdb->last_error || !$tx) throw new \RuntimeException('Transaktionen kunne ikke læses.');
+        $lines = $wpdb->get_results($wpdb->prepare(
+            "SELECT * FROM {$this->linesTable} WHERE transaction_id = %d ORDER BY id ASC", $transactionId
+        ), ARRAY_A);
+        if ($wpdb->last_error || !is_array($lines)) throw new \RuntimeException('Transaktionens linjer kunne ikke læses.');
+
+        // Conservatively block a previously linked correction, even if it
+        // was reversed, until explicit repeat/reversal semantics exist.
+        $linked = $wpdb->get_var($wpdb->prepare(
+            "SELECT id FROM {$this->transactionsTable} WHERE rollback_of = %d AND type = 'condition_change' LIMIT 1",
+            $transactionId
+        ));
+        if ($wpdb->last_error) throw new \RuntimeException('Relaterede transaktioner kunne ikke læses.');
+
+        return ConditionReclassificationPlan::build($tx, $lines, $target,
+            function (array $line, string $slug) use ($wpdb, $tx, $transactionId): array {
+                $id = (int)$line['product_id'];
+                $parent = ConditionProducts::parent($id);
+                if (!$parent->is_type('variable') || (int)$parent->get_id() !== $id) {
+                    throw new \DomainException('Produktet er ikke migreret til standvarianter.');
+                }
+
+                // Historical lines belong to a game-specific inventory table.
+                // Match that game's legacy identity metadata, not a SKU.
+                foreach (['card_id'=>'card_id','finish'=>'finish','language'=>'lang'] as $field=>$historyField) {
+                    $key = $this->meta($field);
+                    $values = $key !== '' ? get_post_meta($id, $key, false) : [];
+                    if (count($values) !== 1 || !is_scalar($values[0])) {
+                        throw new \DomainException('Produktets historiske kortidentitet er ikke entydig.');
+                    }
+                    $actual = trim((string)$values[0]);
+                    $expected = trim((string)($line[$historyField] ?? ''));
+                    if ($field === 'language') {
+                        $actual = strtoupper($actual);
+                        $expected = strtoupper($expected);
+                        if ($this->dbPrefix === 'psw') {
+                            if ($actual === 'JP') $actual = 'JA';
+                            if ($expected === 'JP') $expected = 'JA';
+                        }
+                    }
+                    if ($actual === '' || $actual !== $expected) {
+                        throw new \DomainException('Produktet matcher ikke transaktionens kortidentitet.');
+                    }
+                }
+                $source = LegacyStockReference::resolve($id);
+                $destination = ConditionProducts::stockProduct($id, $slug);
+                if (!$source instanceof \WC_Product_Variation ||
+                    ($destination !== null && (!$destination instanceof \WC_Product_Variation || !$destination->get_manage_stock('edit')))) {
+                    throw new \DomainException('Variantlageret kan ikke identificeres entydigt.');
+                }
+
+                // Any later recorded movement (including same-second
+                // ambiguity) is a warning, not proof of specimen identity.
+                // Direct/manual WooCommerce changes may not be in this history.
+                $later = $wpdb->get_var($wpdb->prepare(
+                    "SELECT l.id FROM {$this->linesTable} l
+                     INNER JOIN {$this->transactionsTable} t ON t.id = l.transaction_id
+                     WHERE l.product_id IN (%d, %d)
+                       AND l.transaction_id <> %d
+                       AND t.updated_at >= %s LIMIT 1",
+                    $id, (int)$source->get_id(), $transactionId, (string)$tx['updated_at']
+                ));
+                if ($wpdb->last_error) throw new \RuntimeException('Senere lagerhistorik kunne ikke læses.');
+                return [
+                    'source_id'=>(int)$source->get_id(),
+                    'source_stock'=>$source->get_stock_quantity('edit'),
+                    'target_id'=>$destination ? (int)$destination->get_id() : null,
+                    'target_stock'=>$destination ? $destination->get_stock_quantity('edit') : 0,
+                    'later_history'=>$later !== null,
+                ];
+            }, $linked !== null
+        );
+    }
+
     public function rollbackTransaction(int $transactionId): array
     {
         global $wpdb;

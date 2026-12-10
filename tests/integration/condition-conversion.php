@@ -118,4 +118,41 @@ try {
     verify($e->getMessage(), 'Produktet er ændret efter planlægning.', 'stale plan rejected');
 }
 verify(wc_get_product($bad)->get_stock_quantity(), 5, 'stale plan does not touch stock');
-echo "Real WooCommerce condition conversion tests passed (WC " . WC_VERSION . ").\n";
+// Real historical stock preview against the actual game-style history tables.
+$history = new \NPS\Core\InventoryHistory('fixture', 'fixture_inventory_history_version', [
+    'card_id'=>'_nps_card_id', 'card_number'=>'_nps_card_number',
+    'card_name'=>'_nps_card_name', 'finish'=>'_nps_finish',
+    'language'=>'_nps_language', 'set_id'=>'_nps_set_id', 'set_name'=>'_nps_set_name',
+]);
+$historyId = fixture('FIX-4', 7, 'publish', '15');
+update_post_meta($historyId, '_nps_set_name', 'Fixture set');
+$history->recordStockChangeForProduct($historyId, 4, 7, 'fixture');
+global $wpdb;
+$txId = (int)$wpdb->get_var("SELECT MAX(id) FROM {$wpdb->prefix}fixture_inventory_transactions");
+if (!$txId) throw new RuntimeException('Fixture history was not recorded.');
+$nmId = TestConverter::convert($historyId, plan($historyId)['fingerprint']);
+$preview = $history->previewConditionReclassification($txId, 'LP');
+verify($preview['eligible'], true, 'historical preview is eligible');
+verify($preview['quantity'], 3, 'only historical delta');
+verify($preview['moves'][0]['source_after'], 4, 'earlier stock retained');
+verify($preview['moves'][0]['target_id'], null, 'missing destination');
+verify($preview['moves'][0]['target_after'], 3, 'new destination quantity');
+verify($preview['requires_confirmation'], false, 'no observed subsequent history');
+verify(wc_get_product($nmId)->get_stock_quantity(), 7, 'preview does not change NM');
+
+$lp = \NPS\Core\ConditionVariationWriter::ensure($historyId, 'lp', 'FIX-4-LP');
+$lp->set_stock_quantity(2);
+$lp->save();
+$preview = $history->previewConditionReclassification($txId, 'LP');
+verify($preview['moves'][0]['target_id'], $lp->get_id(), 'reuse existing target in plan');
+verify($preview['moves'][0]['target_after'], 5, 'existing target retained');
+verify(wc_get_product($lp->get_id())->get_stock_quantity(), 2, 'preview does not change LP');
+$nm = wc_get_product($nmId);
+$nm->set_stock_quantity(6);
+$nm->save();
+verify($history->previewConditionReclassification($txId, 'LP')['requires_confirmation'], true, 'changed stock warns');
+$nm->set_stock_quantity(2);
+$nm->save();
+verify($history->previewConditionReclassification($txId, 'LP')['eligible'], false, 'insufficient NM blocks');
+verify((int)$wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->prefix}fixture_inventory_transactions"), 1, 'preview never creates transactions');
+echo "Real WooCommerce condition conversion and history preview tests passed (WC " . WC_VERSION . ").\n";
