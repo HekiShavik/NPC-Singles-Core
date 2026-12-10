@@ -68,3 +68,11 @@ Next stages: isolate explicitly triggered migration in a removable module; updat
 - The removable preflight now flags simple products referenced by existing WooCommerce order line items (including refunds and all statuses; common line item tables for HPOS and legacy storage). Any such product needs separate handling. No order changes, no migration, no automatic stock redirection on refund.
 - The order scan is read-only and not a concurrency guarantee. A migration must also block checkout and competing writers, account for reservations, revalidate and verify global integrity. Live WooCommerce testing remains required.
 - Removal: keep `LegacyStockReference` and its marker; remove the temporary order scanner with `Migration/ConditionMigration` after verification.
+
+## 0.9.0-alpha.5 — read-only product conversion plan
+
+- Preflight includes a per-candidate NM conversion plan: keep the parent ID and status, move SKU and exact stock to NM, preserve regular/sale prices and sale dates, and inherit the parent's tax class. No SKU or stock is actually moved.
+- Captures the observed active price, flags inconsistent prices, invalid sale periods, unexpected legacy references and nonphysical singles. Existing product attributes and catalog identity must remain on the parent.
+- A deterministic fingerprint covers the captured source fields for later revalidation; it does not lock the database or certify unrelated metadata. A future executor must recheck preflight, duplicates, reservations and concurrent writes.
+- Pure plan tests cover retained SKU, quantities, pricing, schedules, draft status and changed-source detection. No live WooCommerce conversion test or write path in this build.
+- The plan, display and its tests are temporary and belong to the removable migration module.
