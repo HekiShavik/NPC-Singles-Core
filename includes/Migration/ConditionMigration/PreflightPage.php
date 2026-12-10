@@ -30,7 +30,7 @@ final class PreflightPage
         echo '<div class="wrap"><h1>Singles – forhåndskontrol af standmigrering</h1>';
         echo '<p>Læs eksisterende produkter i blokke på 50. Ingen produkter, priser, lager eller attributter ændres. Ikke en migreringsgodkendelse.</p>';
         echo '<p>Omfatter registrerede spils historiske metadata og generiske Singles-metadata. Papirkurv og auto-kladder er udeladt.</p>';
-        echo '<p><strong>Aktivering er ikke tilgængelig.</strong> Globale dubletter, eksisterende ordrer, historik, øvrige plugins og samtidige lageroperationer skal kontrolleres særskilt.</p>';
+        echo '<p><strong>Aktivering er ikke tilgængelig.</strong> Eksisterende ordrelinjer på simple varer markeres til gennemgang. Globale dubletter, håndtering af ordrer og reservationer, historik, øvrige plugins og samtidige lageroperationer skal stadig kontrolleres særskilt.</p>';
         $start = add_query_arg(['page' => self::SLUG, 'scan' => '1'], admin_url('tools.php'));
         echo '<p><a class="button button-primary" href="' . esc_url($start) . '">Start fra begyndelsen</a></p>';
 

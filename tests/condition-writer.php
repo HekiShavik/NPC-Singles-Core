@@ -115,9 +115,16 @@ require __DIR__ . '/../includes/Condition.php';
 require __DIR__ . '/../includes/ConditionProducts.php';
 require __DIR__ . '/../includes/ConditionAttribute.php';
 require __DIR__ . '/../includes/ConditionVariationWriter.php';
+require __DIR__ . '/../includes/LegacyStockReference.php';
+
+$GLOBALS['legacyRefs'] = [];
+function get_post_meta($id, $key, $single = false): array {
+    return $GLOBALS['legacyRefs'][$id] ?? [];
+}
 
 use NPS\Core\ConditionAttribute;
 use NPS\Core\ConditionVariationWriter;
+use NPS\Core\LegacyStockReference;
 
 function check($actual, $expected, $message): void {
     if ($actual !== $expected) throw new RuntimeException($message . ': ' . var_export($actual, true));
@@ -185,4 +192,24 @@ $finish = new WC_Product_Attribute();
 $finish->set_name('pa_finish'); $finish->set_variation(true);
 $wrong = new WC_Product_Variable(4); $wrong->set_attributes([$finish]); $wrong->save();
 fails(fn() => ConditionVariationWriter::ensure(4, 'NM', 'wrong'), DomainException::class);
-echo "Condition writer tests passed.\n";
+check(LegacyStockReference::resolve(2)->get_id(), 2, 'legacy simple reference');
+fails(fn() => LegacyStockReference::resolve(1), DomainException::class);
+$GLOBALS['legacyRefs'][1] = [(string)$nm->get_id()];
+check(LegacyStockReference::resolve(1)->get_id(), $nm->get_id(), 'migrated parent reference');
+$GLOBALS['legacyRefs'][1] = [(string)$lp->get_id()];
+fails(fn() => LegacyStockReference::resolve(1), DomainException::class);
+$GLOBALS['legacyRefs'][1] = [(string)$nm->get_id(), (string)$nm->get_id()];
+fails(fn() => LegacyStockReference::resolve(1), DomainException::class);
+$GLOBALS['legacyRefs'][1] = ['0'];
+fails(fn() => LegacyStockReference::resolve(1), DomainException::class);
+$GLOBALS['legacyRefs'][1] = [(string)$nm->get_id()];
+$p->set_manage_stock(true);
+fails(fn() => LegacyStockReference::resolve(1), DomainException::class);
+$p->set_manage_stock(false);
+$nm->set_manage_stock(false);
+fails(fn() => LegacyStockReference::resolve(1), DomainException::class);
+$nm->set_manage_stock(true);
+$GLOBALS['legacyRefs'][2] = ['999'];
+fails(fn() => LegacyStockReference::resolve(2), DomainException::class);
+fails(fn() => LegacyStockReference::resolve($nm->get_id()), DomainException::class);
+echo "Condition writer and legacy reference tests passed.\n";

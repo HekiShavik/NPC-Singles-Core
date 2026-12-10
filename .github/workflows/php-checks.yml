@@ -20,3 +20,4 @@ jobs:
           php tests/condition-foundation.php
           php tests/condition-writer.php
           php tests/condition-migration-preflight.php
+          php tests/condition-order-references.php

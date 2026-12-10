@@ -60,3 +60,11 @@ Next stages: isolate explicitly triggered migration in a removable module; updat
 - No migration, attributes, product writes, persistent options or checkpoints. Cross-batch duplicates, orphaned products without identity metadata, historical orders/refunds, price schedules, concurrent changes and other consumers need separate checks. The scan is not a snapshot.
 - Temporary code lives entirely in `includes/Migration/ConditionMigration/` with one boot call. Remove the module, its test and the boot call after migration and verification.
 - Standalone pure checks: `php tests/condition-migration-preflight.php`. Live WordPress/WooCommerce validation remains outstanding.
+
+## 0.9.0-alpha.4 — legacy stock references and migration safeguards
+
+- Permanent, read-only `LegacyStockReference::resolve()` resolves a historical simple product as itself or an explicitly recorded NM variation after migration. The parent marker `_nps_legacy_nm_variation_id` is permanent compatibility data, written only by a future verified migration. Missing, stale, conflicting or invalid references fail closed. No marker is written in this version.
+- Existing legacy rollback refuses variable products before stock updates or deletion. Variant-aware rollback and reclassification are not implemented yet; they must never delete a parent containing other conditions.
+- The removable preflight now flags simple products referenced by existing WooCommerce order line items (including refunds and all statuses; common line item tables for HPOS and legacy storage). Any such product needs separate handling. No order changes, no migration, no automatic stock redirection on refund.
+- The order scan is read-only and not a concurrency guarantee. A migration must also block checkout and competing writers, account for reservations, revalidate and verify global integrity. Live WooCommerce testing remains required.
+- Removal: keep `LegacyStockReference` and its marker; remove the temporary order scanner with `Migration/ConditionMigration` after verification.

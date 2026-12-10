@@ -403,6 +403,20 @@ class InventoryHistory
                 continue;
             }
 
+            // This rollback implementation may physically delete a created product.
+            // Never run it against a variable parent, even if its raw stock happens
+            // to match the old transaction. A variant-aware path will be separate.
+            $legacyProduct = wc_get_product($productId);
+            if (!$legacyProduct || !$legacyProduct->is_type('simple')) {
+                $conflicts[] = [
+                    'line_id' => (int)($line['id'] ?? 0),
+                    'product_id' => $productId,
+                    'card' => $this->lineTitle($line),
+                    'message' => 'Varen kræver variantbevidst rollback. Ingen lagerændring kan udføres med den gamle rollback.',
+                ];
+                continue;
+            }
+
             if (!isset($effective[$key])) {
                 $effective[$key] = [
                     'product_id' => $productId,
