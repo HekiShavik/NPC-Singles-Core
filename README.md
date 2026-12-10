@@ -43,3 +43,11 @@ Game integrations remain responsible for their own API/data source, card normali
 - Standalone contract tests: `php tests/condition-foundation.php`. These use test doubles, not an actual WooCommerce installation.
 
 Next stages: isolate explicitly triggered migration in a removable module; update game plugins, import, stock history and pricing to use condition variants before migrating production. Preserve parent IDs and historical references. Do not activate migration before all consumers support variable products.
+
+## 0.9.0-alpha.2 — explicit condition variation writes
+
+- `ConditionAttribute::provision()` explicitly provisions the global attribute and six terms. A newly created attribute may need a second request for WooCommerce to register its taxonomy. Existing conflicting definitions/terms are rejected, not rewritten.
+- `ConditionVariationWriter::ensure(parentId, condition, sku)` reuses a matching variation or creates a new zero-stock, unpriced variation on an already-variable singles parent. The caller supplies the SKU and must serialize writes for the same parent. A simple product or a parent that still owns inventory is rejected.
+- Preserves non-variation product attributes and existing variation stock/prices. No automatic import, migration, or provisioning hooks. No live products are touched by installing this build.
+- Standalone writer contract test: `php tests/condition-writer.php`. These tests use test doubles; actual WooCommerce integration testing is still required.
+- The future removable migration module must coordinate stock transfer, historical order references, SKU transfer, and crash recovery separately. Do not run migration until all existing consumers are variant-aware.
