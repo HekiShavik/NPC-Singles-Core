@@ -119,11 +119,13 @@ $lineTitle = static function (array $line): string {
                     $isRollback = (string)($tx['type'] ?? '') === 'rollback';
                     $rolledBack = trim((string)($tx['rolled_back_at'] ?? '')) !== '';
                     $isConditionChange = (string)($tx['type'] ?? '') === 'condition_change';
+                    $isConditionReversal = (string)($tx['type'] ?? '') === 'condition_reversal';
                     $conditionChangeId = (int)($tx['condition_change_id'] ?? 0);
                     $owner = (string)($tx['owner_display_name'] ?: ($tx['owner_user_login'] ?? 'Ukendt'));
                     $lines = (array)($tx['lines'] ?? []);
-                    $txTitle = $isConditionChange ? 'Standændring #' . $txId . ' af #' . (int)$tx['rollback_of']
-                        : ($isRollback ? 'Rollback #' . $txId . (!empty($tx['rollback_of']) ? ' af #' . (int)$tx['rollback_of'] : '') : 'Transaktion #' . $txId);
+                    $txTitle = $isConditionReversal ? 'Fortrydelse #' . $txId . ' af standændring #' . (int)$tx['rollback_of']
+                        : ($isConditionChange ? 'Standændring #' . $txId . ' af #' . (int)$tx['rollback_of']
+                        : ($isRollback ? 'Rollback #' . $txId . (!empty($tx['rollback_of']) ? ' af #' . (int)$tx['rollback_of'] : '') : 'Transaktion #' . $txId));
                     ?>
                     <article class="<?php echo esc_attr($cssPrefix); ?>-history-page__tx" id="tx-<?php echo (int)$txId; ?>">
                         <div class="<?php echo esc_attr($cssPrefix); ?>-history-page__txhead">
@@ -142,6 +144,8 @@ $lineTitle = static function (array $line): string {
                                     <span class="<?php echo esc_attr($cssPrefix); ?>-status <?php echo esc_attr($cssPrefix); ?>-status--muted">Rullet tilbage</span>
                                 <?php elseif ($isRollback): ?>
                                     <span class="<?php echo esc_attr($cssPrefix); ?>-status <?php echo esc_attr($cssPrefix); ?>-status--muted">Rollback</span>
+                                <?php elseif ($isConditionReversal): ?>
+                                    <span class="<?php echo esc_attr($cssPrefix); ?>-status <?php echo esc_attr($cssPrefix); ?>-status--muted">Fortrydelse</span>
                                 <?php elseif ($isConditionChange): ?>
                                     <span class="<?php echo esc_attr($cssPrefix); ?>-status">Standændring</span>
                                 <?php elseif ($conditionChangeId): ?>

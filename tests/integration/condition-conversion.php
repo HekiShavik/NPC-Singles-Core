@@ -208,4 +208,64 @@ verify($newLp->get_sku(),'FIX-5-LP','experimental new SKU');
 verify($newLp->get_stock_quantity(),1,'new LP stock');
 verify($newLp->get_price('edit'),'','new LP remains unpriced');
 verify(wc_get_product($newNm)->get_stock_quantity(),0,'NM exhausted without deleting parent');
-echo "Real WooCommerce condition conversion, history preview and correction tests passed (WC " . WC_VERSION . ").\n";
+// An inverse retains both original audit records and both variation IDs.
+$reverse = $history->previewConditionReversal($correctionId);
+verify(array_column($reverse['moves'],'after'),[2,7],'inverse restores previous LP and NM');
+$lpEdited = wc_get_product($lp->get_id());
+$lpEdited->set_stock_quantity(4);
+$lpEdited->save();
+try {
+    $history->previewConditionReversal($correctionId);
+    throw new LogicException('Expected changed stock rejection');
+} catch (DomainException $e) {}
+$lpEdited = wc_get_product($lp->get_id());
+$lpEdited->set_stock_quantity(5);
+$lpEdited->save();
+verify($history->previewConditionReversal($correctionId),$reverse,'same observed quantities');
+$beforeReverseCount = (int)$wpdb->get_var("SELECT COUNT(*) FROM {$txTable}");
+try {
+    $history->reverseConditionReclassificationForTest($correctionId,$reverse,static function(): void {
+        throw new RuntimeException('injected inverse failure');
+    });
+    throw new LogicException('Expected injected inverse failure');
+} catch (RuntimeException $e) {
+    verify($e->getMessage(),'injected inverse failure','inverse failure injection');
+}
+verify(wc_get_product($nmId)->get_stock_quantity(),4,'inverse rollback retains NM');
+verify(wc_get_product($lp->get_id())->get_stock_quantity(),5,'inverse rollback retains LP');
+verify((int)$wpdb->get_var("SELECT COUNT(*) FROM {$txTable}"),$beforeReverseCount,'inverse rollback removes history');
+$inverse = $history->reverseConditionReclassificationForTest($correctionId,$reverse);
+verify(wc_get_product($nmId)->get_stock_quantity(),7,'restored NM');
+verify(wc_get_product($lp->get_id())->get_stock_quantity(),2,'restored preexisting LP');
+$inverseTx = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$txTable} WHERE id=%d",$inverse),ARRAY_A);
+verify($inverseTx['type'],'condition_reversal','inverse transaction type');
+verify((int)$inverseTx['rollback_of'],$correctionId,'inverse linked to correction');
+$inverseLines = $wpdb->get_results($wpdb->prepare("SELECT * FROM {$lineTable} WHERE transaction_id=%d ORDER BY id",$inverse),ARRAY_A);
+verify(array_map(static fn($r)=>(int)$r['delta_qty'],$inverseLines),[-3,3],'balanced inverse');
+verify($wpdb->get_results($wpdb->prepare("SELECT * FROM {$lineTable} WHERE transaction_id=%d ORDER BY id",$correctionId),ARRAY_A),$correctionLines,'correction lines preserved');
+verify($wpdb->get_row($wpdb->prepare("SELECT * FROM {$txTable} WHERE id=%d",$txId),ARRAY_A),$originalTx,'original transaction still unchanged');
+verify($wpdb->get_results($wpdb->prepare("SELECT * FROM {$lineTable} WHERE transaction_id=%d ORDER BY id",$txId),ARRAY_A),$originalLines,'original lines still unchanged');
+try {
+    $history->reverseConditionReclassificationForTest($correctionId,$reverse);
+    throw new LogicException('Expected repeat reversal rejection');
+} catch (DomainException $e) {}
+try {
+    $history->previewConditionReclassification($txId,'LP');
+    throw new LogicException('Expected sealed original rejection after reversal');
+} catch (DomainException $e) {}
+verify($history->rollbackTransaction($txId)['ok'],false,'original stays sealed after reversal');
+
+// Explicitly recorded subsequent history blocks automatic inversion, even
+// with unchanged current quantities. Use the existing history writer's
+// recordCreatedProduct for a synthetic later transaction on the second card.
+$secondReverse = $history->previewConditionReversal($newCorrection);
+verify(count($secondReverse['moves']),2,'second correction reversible initially');
+$history->recordCreatedProduct('later-set',['name'=>'Later fixture'],$additional,'FIX-5','5','Fixture','normal','EN',0,1,'fixture');
+try {
+    $history->previewConditionReversal($newCorrection);
+    throw new LogicException('Expected later history rejection');
+} catch (DomainException $e) {
+    verify($e->getMessage(),'Der er senere lagerhistorik på varen. Automatisk fortrydelse er blokeret.','later history conflict');
+}
+verify(wc_get_product($newLp->get_id())->get_stock_quantity(),1,'blocked reversal retains LP stock');
+echo "Real WooCommerce condition conversion, history preview, correction and reversal tests passed (WC " . WC_VERSION . ").\n";

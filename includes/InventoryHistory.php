@@ -552,6 +552,225 @@ class InventoryHistory
         }
     }
 
+    /**
+     * Preview an inverse of a completed stand correction. Never infer which
+     * physical specimens remain. For now require the exact recorded stock
+     * and no later observed history on any affected parent or variant.
+     */
+    public function previewConditionReversal(int $correctionId): array
+    {
+        global $wpdb;
+        if ($correctionId <= 0) throw new \InvalidArgumentException('Ugyldig standændring.');
+        $tx = $wpdb->get_row($wpdb->prepare(
+            "SELECT * FROM {$this->transactionsTable} WHERE id = %d", $correctionId
+        ), ARRAY_A);
+        if ($wpdb->last_error || !$tx) throw new \RuntimeException('Standændringen kunne ikke læses.');
+        $originalId = (int)($tx['rollback_of'] ?? 0);
+        if ($tx['type'] !== 'condition_change' || !empty($tx['rolled_back_at'])
+            || $originalId <= 0 || $this->conditionChangeId($originalId) !== $correctionId) {
+            throw new \DomainException('Standændringen kan ikke fortrydes.');
+        }
+        $original = $wpdb->get_row($wpdb->prepare(
+            "SELECT * FROM {$this->transactionsTable} WHERE id = %d", $originalId
+        ), ARRAY_A);
+        if ($wpdb->last_error || !$original || $original['type'] !== 'normal' || !empty($original['rolled_back_at'])) {
+            throw new \DomainException('Den oprindelige transaktion kan ikke identificeres.');
+        }
+        $alreadyReversed = $wpdb->get_var($wpdb->prepare(
+            "SELECT id FROM {$this->transactionsTable} WHERE rollback_of = %d AND type = 'condition_reversal' LIMIT 1", $correctionId
+        ));
+        if ($wpdb->last_error) throw new \RuntimeException('Relaterede transaktioner kunne ikke læses.');
+        if ($alreadyReversed !== null) throw new \DomainException('Standændringen er allerede fortrudt.');
+
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT * FROM {$this->linesTable} WHERE transaction_id = %d ORDER BY id ASC", $correctionId
+        ), ARRAY_A);
+        if ($wpdb->last_error || !$rows) throw new \RuntimeException('Standændringens linjer kunne ikke læses.');
+        $pairs = [];
+        $seenProducts = [];
+        foreach ($rows as $line) {
+            $meta = json_decode((string)($line['meta_json'] ?? ''), true);
+            $parentId = (int)($meta['parent_id'] ?? 0);
+            $productId = (int)$line['product_id'];
+            $condition = $meta['condition'] ?? null;
+            $action = $line['action'];
+            $before = (int)$line['qty_before'];
+            $after = (int)$line['qty_after'];
+            $delta = (int)$line['delta_qty'];
+            if (!is_array($meta) || $parentId <= 0 || $productId <= 0 || $productId === $parentId
+                || isset($seenProducts[$productId])
+                || (int)($meta['original_transaction_id'] ?? 0) !== $originalId
+                || empty($meta['original_line_ids']) || !is_array($meta['original_line_ids'])
+                || !is_string($condition) || Condition::normalize($condition) !== $condition
+                || !in_array($action, ['condition_stock_out','condition_stock_in'], true)
+                || ($action === 'condition_stock_out' && ($condition !== Condition::DEFAULT || $delta >= 0))
+                || ($action === 'condition_stock_in' && ($condition === Condition::DEFAULT || $delta <= 0))
+                || $before < 0 || $after < 0 || $after - $before !== $delta
+                || isset($pairs[$parentId][$action])) {
+                throw new \DomainException('Standændringens historiklinjer er ikke entydige.');
+            }
+            $seenProducts[$productId] = true;
+            $pairs[$parentId][$action] = ['line'=>$line,'meta'=>$meta];
+        }
+
+        $moves = [];
+        foreach ($pairs as $parentId=>$pair) {
+            $out = $pair['condition_stock_out'] ?? null;
+            $in = $pair['condition_stock_in'] ?? null;
+            if (!$out || !$in ||
+                (int)$out['line']['delta_qty'] + (int)$in['line']['delta_qty'] !== 0 ||
+                $out['meta']['original_line_ids'] !== $in['meta']['original_line_ids']) {
+                throw new \DomainException('Standændringen er ikke lagerneutral.');
+            }
+            foreach (['card_id','finish','lang'] as $field) {
+                if ($out['line'][$field] !== $in['line'][$field]) {
+                    throw new \DomainException('Standændringens kortidentiteter er forskellige.');
+                }
+            }
+
+            // Revalidate the actual variant references. Never select by SKU
+            // or fall back to another condition if a product was replaced.
+            $nm = LegacyStockReference::resolve($parentId);
+            $target = ConditionProducts::stockProduct($parentId, $in['meta']['condition']);
+            if (!$nm instanceof \WC_Product_Variation || !$target instanceof \WC_Product_Variation
+                || (int)$nm->get_id() !== (int)$out['line']['product_id']
+                || (int)$target->get_id() !== (int)$in['line']['product_id']
+                || !$nm->get_manage_stock('edit') || !$target->get_manage_stock('edit')) {
+                throw new \DomainException('Standændringens variantreferencer er ændret.');
+            }
+
+            // Transaction IDs are monotonic within this game's history table.
+            // Updated_at also catches older appendable transactions changed
+            // after the correction. It cannot catch unrecorded stock edits.
+            $later = $wpdb->get_var($wpdb->prepare(
+                "SELECT l.id FROM {$this->linesTable} l
+                 INNER JOIN {$this->transactionsTable} t ON t.id = l.transaction_id
+                 WHERE l.product_id IN (%d, %d, %d)
+                   AND t.id NOT IN (%d, %d)
+                   AND (t.id > %d OR t.updated_at >= %s) LIMIT 1",
+                $parentId, (int)$nm->get_id(), (int)$target->get_id(),
+                $correctionId, $originalId, $correctionId, (string)$tx['updated_at']
+            ));
+            if ($wpdb->last_error) throw new \RuntimeException('Senere lagerhistorik kunne ikke læses.');
+            if ($later !== null) throw new \DomainException('Der er senere lagerhistorik på varen. Automatisk fortrydelse er blokeret.');
+
+            foreach ([[$target,$in],[$nm,$out]] as [$product,$entry]) {
+                $line = $entry['line'];
+                $qty = $product->get_stock_quantity('edit');
+                if ($qty === null || (string)$qty !== (string)$line['qty_after']) {
+                    throw new \DomainException('Lageret matcher ikke standændringens slutværdi.');
+                }
+                $moves[] = [
+                    'product_id'=>(int)$product->get_id(),
+                    'parent_id'=>$parentId,
+                    'condition'=>$entry['meta']['condition'],
+                    'correction_line_id'=>(int)$line['id'],
+                    'card_id'=>(string)$line['card_id'],
+                    'card_number'=>(string)$line['card_number'],
+                    'card_name'=>(string)$line['card_name'],
+                    'finish'=>(string)$line['finish'],
+                    'language'=>(string)$line['lang'],
+                    'before'=>(int)$line['qty_after'],
+                    'after'=>(int)$line['qty_before'],
+                ];
+            }
+        }
+        if (!$moves) throw new \DomainException('Ingen lagerlinjer kan fortrydes.');
+        return ['correction_id'=>$correctionId,'original_transaction_id'=>$originalId,'moves'=>$moves];
+    }
+
+    /**
+     * Experimental inverse writer, limited to the disposable test DB.
+     * Original and correction lines stay intact; a new balanced reversal
+     * records the inverse and the correction receives a rollback marker.
+     */
+    public function reverseConditionReclassificationForTest(
+        int $correctionId, array $expectedPreview, ?callable $afterFirstWrite = null
+    ): int {
+        global $wpdb;
+        if (!defined('WP_CLI') || !WP_CLI || wp_get_environment_type() !== 'local'
+            || !defined('NPS_CONDITION_MIGRATION_TEST_ONLY') || NPS_CONDITION_MIGRATION_TEST_ONLY !== true) {
+            throw new \LogicException('Fortrydelse er endnu kun til isoleret integrationstest.');
+        }
+        if ($wpdb->query('START TRANSACTION') === false) throw new \RuntimeException('Kunne ikke starte testtransaktion.');
+        try {
+            $preview = $this->previewConditionReversal($correctionId);
+            if ($preview !== $expectedPreview) throw new \DomainException('Fortrydelsens plan er ændret.');
+            $tx = $wpdb->get_row($wpdb->prepare(
+                "SELECT * FROM {$this->transactionsTable} WHERE id = %d", $correctionId
+            ), ARRAY_A);
+            if ($wpdb->last_error || !$tx) throw new \RuntimeException('Standændringen kunne ikke læses.');
+            $reversalId = $this->createTransaction(
+                (string)$tx['set_id'], (string)$tx['set_name'], (string)$tx['lang'], 'condition_reversal', $correctionId
+            );
+            if (!$reversalId) throw new \RuntimeException('Fortrydelsens historik kunne ikke oprettes.');
+            $parents = [];
+            foreach ($preview['moves'] as $index=>$move) {
+                $product = wc_get_product($move['product_id']);
+                if (!$product instanceof \WC_Product_Variation ||
+                    (int)$product->get_parent_id() !== $move['parent_id'] ||
+                    !$product->get_manage_stock('edit') ||
+                    (string)$product->get_stock_quantity('edit') !== (string)$move['before']) {
+                    throw new \DomainException('Variantlageret er ændret.');
+                }
+                $product->set_stock_quantity($move['after']);
+                $product->set_stock_status($move['after'] > 0 ? 'instock' : 'outofstock');
+                if ((int)$product->save() <= 0 || $wpdb->last_error) {
+                    throw new \RuntimeException('Variantlageret kunne ikke genskabes.');
+                }
+                if (!$this->insertLine($reversalId, [
+                    'product_id'=>$move['product_id'],
+                    'card_id'=>$move['card_id'],
+                    'card_number'=>$move['card_number'],
+                    'card_name'=>$move['card_name'],
+                    'finish'=>$move['finish'],
+                    'lang'=>$move['language'],
+                    'action'=>$move['after'] < $move['before'] ? 'condition_stock_out' : 'condition_stock_in',
+                    'qty_before'=>$move['before'],
+                    'qty_after'=>$move['after'],
+                    'meta'=>[
+                        'parent_id'=>$move['parent_id'],
+                        'condition'=>$move['condition'],
+                        'original_transaction_id'=>$preview['original_transaction_id'],
+                        'correction_transaction_id'=>$correctionId,
+                        'correction_line_id'=>$move['correction_line_id'],
+                    ],
+                ])) throw new \RuntimeException('Fortrydelsens historiklinje kunne ikke gemmes.');
+                $parents[$move['parent_id']] = true;
+                if ($index === 0 && $afterFirstWrite !== null) $afterFirstWrite();
+            }
+            foreach (array_keys($parents) as $parentId) {
+                \WC_Product_Variable::sync($parentId);
+                wc_delete_product_transients($parentId);
+            }
+            wp_cache_flush();
+            foreach ($preview['moves'] as $move) {
+                $fresh = wc_get_product($move['product_id']);
+                if (!$fresh || (string)$fresh->get_stock_quantity('edit') !== (string)$move['after']) {
+                    throw new \RuntimeException('Verifikation af genskabt lager fejlede.');
+                }
+            }
+            $summary = $wpdb->get_row($wpdb->prepare(
+                "SELECT COUNT(*) AS line_count, COALESCE(SUM(delta_qty), 0) AS delta_total FROM {$this->linesTable} WHERE transaction_id = %d",
+                $reversalId
+            ), ARRAY_A);
+            if ($wpdb->last_error || !$summary || (int)$summary['line_count'] !== count($preview['moves'])
+                || (int)$summary['delta_total'] !== 0) throw new \RuntimeException('Fortrydelsens historik er ikke lagerneutral.');
+            $now = current_time('mysql');
+            $user = $this->currentUser();
+            $marked = $wpdb->update($this->transactionsTable, [
+                'rolled_back_at'=>$now,'rolled_back_by_user_id'=>(int)$user['id'],'updated_at'=>$now,
+            ], ['id'=>$correctionId], ['%s','%d','%s'], ['%d']);
+            if ($marked !== 1) throw new \RuntimeException('Standændringen kunne ikke markeres fortrudt.');
+            if ($wpdb->query('COMMIT') === false) throw new \RuntimeException('Testtransaktionen kunne ikke committes.');
+            return $reversalId;
+        } catch (\Throwable $e) {
+            $wpdb->query('ROLLBACK');
+            wp_cache_flush();
+            throw $e;
+        }
+    }
+
     public function rollbackTransaction(int $transactionId): array
     {
         global $wpdb;
