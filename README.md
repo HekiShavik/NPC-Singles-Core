@@ -112,3 +112,10 @@ Next stages: isolate explicitly triggered migration in a removable module; updat
 - A guarded disposable-test writer records the inverse movement as a separate condition_reversal transaction, marks the correction reversed and retains all original and correction lines. Existing variations (including newly empty ones) remain; prices and SKUs are not changed. The original remains sealed after reversal and repeated reclassification remains blocked pending explicit repeat semantics.
 - Real integration tests cover stock mismatch, successful inverse, injected partial failure, preserved history, duplicate reversal rejection and later recorded movements.
 - No production execution path. The prototype assumes exclusive disposable database access; production coordination, checkout/reservations, variant-aware consumers, durable recovery and UI controls remain necessary.
+
+## 0.9.0-alpha.11 — condition-aware catalogue read model
+
+- Shared ProductIndex retains its existing card/finish/language key, parent ID, counts and simple-product stock/price fields. Adds product_type, conditions, total_stock, condition_error and legacy_editable. Condition rows have explicit stock-bearing IDs, stock, SKU, status, regular price and active price; zero-stock variations remain represented.
+- Variable parents intentionally have null legacy scalar stock/price; aggregate stock is read-only. Invalid variation models return no partial condition list and an explicit error. No fallback to another condition's price.
+- The legacy shared admin stock delta, absolute stock, price and hard-delete endpoints now reject non-simple products. Publish/draft status still belongs to the parent. Other writers and game-specific UI code require separate auditing; no production migration.
+- Real WooCommerce integration verifies old simple read compatibility, migrated parent identity, independent NM/LP prices and quantities, zero stock, aggregate and invalid-model rejection.

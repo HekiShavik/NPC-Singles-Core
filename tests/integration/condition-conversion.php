@@ -268,4 +268,43 @@ try {
     verify($e->getMessage(),'Der er senere lagerhistorik på varen. Automatisk fortrydelse er blokeret.','later history conflict');
 }
 verify(wc_get_product($newLp->get_id())->get_stock_quantity(),1,'blocked reversal retains LP stock');
-echo "Real WooCommerce condition conversion, history preview, correction and reversal tests passed (WC " . WC_VERSION . ").\n";
+// UI read contract: the parent remains the identity, and only explicit
+// condition entries carry stock-bearing variant IDs.
+$index = new \NPS\Core\ProductIndex('_nps_card_id', '_nps_finish', '_nps_language');
+$legacyId = fixture('FIX-INDEX', 6, 'publish', '11');
+$legacy = $index->existingByCardIds(['FIX-INDEX'],'EN')['existing']['FIX-INDEX|normal|EN'];
+verify($legacy['post_id'],$legacyId,'legacy identity');
+verify($legacy['stock'],6,'legacy scalar stock');
+verify($legacy['price'],11.0,'legacy scalar price');
+verify($legacy['product_type'],'simple','simple read type');
+verify($legacy['legacy_editable'],true,'simple legacy editing');
+verify($legacy['conditions']['nm']['post_id'],$legacyId,'legacy NM reference');
+verify($legacy['total_stock'],6,'legacy total');
+$indexed = $index->existingByCardIds(['FIX-4','FIX-5'],'EN')['existing'];
+$variable = $indexed['FIX-4|normal|EN'];
+verify($variable['post_id'],$historyId,'variable identity remains parent');
+verify($variable['product_type'],'variable','variable read type');
+verify($variable['legacy_editable'],false,'no old scalar writes on variable');
+verify($variable['stock'],null,'no legacy scalar stock');
+verify($variable['price'],null,'no legacy scalar price');
+verify($variable['conditions']['nm']['post_id'],$nmId,'NM variant reference');
+verify($variable['conditions']['nm']['stock'],7,'NM stock after reversal');
+verify($variable['conditions']['lp']['stock'],2,'LP stock after reversal');
+verify($variable['conditions']['nm']['price'],15.0,'NM regular price');
+verify($variable['conditions']['lp']['price'],null,'LP not silently priced as NM');
+verify($variable['total_stock'],9,'aggregate is read only');
+verify(array_keys($variable['conditions']),['nm','lp'],'canonical condition order');
+$second = $indexed['FIX-5|normal|EN'];
+verify($second['conditions']['nm']['stock'],0,'zero stock variant included');
+verify($second['conditions']['lp']['stock'],1,'second LP stock');
+verify($second['total_stock'],1,'second total');
+$parentWithStock = wc_get_product($historyId);
+$parentWithStock->set_manage_stock(true);
+$parentWithStock->set_stock_quantity(2);
+$parentWithStock->save();
+$invalid = \NPS\Core\ConditionStockView::forProduct(wc_get_product($historyId));
+verify($invalid['conditions'],[],'invalid model fails closed');
+verify($invalid['total_stock'],null,'invalid total unknown');
+verify($invalid['legacy_editable'],false,'invalid model not editable');
+if (!$invalid['condition_error']) throw new RuntimeException('Invalid model must report an error.');
+echo "Real WooCommerce condition conversion, history and stock view tests passed (WC " . WC_VERSION . ").\n";

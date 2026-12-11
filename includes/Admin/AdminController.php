@@ -405,6 +405,8 @@ class AdminController
             \NPS\Core\Http::fail('Not a product', 400, 'invalid_stock');
         }
 
+        $this->assertLegacySimpleProduct($post_id);
+
         // Ensure manage_stock is enabled (otherwise Woo stock helpers can behave weird)
         update_post_meta($post_id, '_manage_stock', 'yes');
 
@@ -429,6 +431,7 @@ class AdminController
         if ($post_id <= 0) \NPS\Core\Http::fail('Mangler/ugyldig postId', 400, 'arguments_stock_abs_id');
         if (get_post_type($post_id) !== 'product') \NPS\Core\Http::fail('Not a product', 400, 'invalid_stock_abs');
         if (!current_user_can('edit_post', $post_id)) \NPS\Core\Http::fail('No permission', 403, 'no_access_stock_abs_edit');
+        $this->assertLegacySimpleProduct($post_id);
 
         $raw = isset($_POST['stock']) ? (string)$_POST['stock'] : '';
         $raw = trim(wp_unslash($raw));
@@ -515,6 +518,7 @@ class AdminController
         if ($post_id <= 0) \NPS\Core\Http::fail('Mangler/ugyldig postId', 400, 'arguments_set_price_id');
         if (get_post_type($post_id) !== 'product') \NPS\Core\Http::fail('Not a product', 400, 'invalid_set_price');
         if (!current_user_can('edit_post', $post_id)) \NPS\Core\Http::fail('No permission', 403, 'no_access_set_price_edit');
+        $this->assertLegacySimpleProduct($post_id);
 
         $raw = isset($_POST['price']) ? (string)$_POST['price'] : '';
         $raw = trim(wp_unslash($raw));
@@ -558,6 +562,7 @@ class AdminController
         if ($post_id <= 0) \NPS\Core\Http::fail('Mangler/ugyldig postId', 400, 'arguments_delete_id');
         if (get_post_type($post_id) !== 'product') \NPS\Core\Http::fail('Not a product', 400, 'invalid_delete');
         if (!current_user_can('delete_post', $post_id)) \NPS\Core\Http::fail('No permission', 403, 'no_access_delete_edit');
+        $this->assertLegacySimpleProduct($post_id);
 
         $st = (string)get_post_status($post_id);
         if ($st === 'publish') {
@@ -572,6 +577,15 @@ class AdminController
         }
 
         \NPS\Core\Http::ok(['deleted' => true]);
+    }
+
+    /** Old scalar write endpoints must never mutate a variable parent. */
+    private function assertLegacySimpleProduct(int $productId): void
+    {
+        $product = wc_get_product($productId);
+        if (!$product || !$product->is_type('simple')) {
+            \NPS\Core\Http::fail('Varen kræver standbevidst lager- og prishåndtering.', 409, 'condition_aware_action_required');
+        }
     }
 
     private function get_set_info_by_id(string $set_id): array
