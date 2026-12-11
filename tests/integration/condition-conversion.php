@@ -476,6 +476,66 @@ verify(wc_get_product($missingLp->get_id())->get_stock_quantity('edit'),0,'rollb
 verify(wc_get_product($missingGd->get_id())->get_stock_quantity('edit'),0,'rollback empties new GD');
 verify(wc_get_product($missingNm)->get_stock_quantity('edit'),4,'rollback preserves NM');
 
+// Use the shared import service with a builder fixture which creates the
+// same empty simple draft contract as the game-specific builders.
+$builder = new class {
+    public function create_draft_product_from_card_snapshot(array $snap,string $finish,string $lang,array $setInfo): array {
+        $p = new WC_Product_Simple();
+        $p->set_name($snap['name']);
+        $p->set_status('draft');
+        $attribute = new WC_Product_Attribute();
+        $attribute->set_name('Fixture language');
+        $attribute->set_options([$lang]);
+        $p->set_attributes([$attribute]);
+        $id = (int)$p->save();
+        foreach (['game'=>'fixture','card_id'=>$snap['id'],'set_id'=>$setInfo['id'],'finish'=>$finish,'language'=>$lang] as $k=>$v) {
+            update_post_meta($id,'_nps_'.$k,$v);
+        }
+        return ['ok'=>true,'post_id'=>$id];
+    }
+};
+$import = new \NPS\Core\ProductImportService($builder,$index,$history,['game_id'=>'fixture']);
+$job = ['cardId'=>'NEW-LP','lang'=>'EN','finish'=>'normal','condition'=>'lp','qty'=>3,'price'=>'12.50'];
+$snap = ['id'=>'NEW-LP','name'=>'New LP fixture','number'=>'9'];
+$set = ['id'=>'new-product-set','name'=>'New set','ptcgoCode'=>'NEW'];
+$beforeNew = (int)$wpdb->get_var("SELECT COUNT(*) FROM {$txTable}");
+try {
+    $import->createConditionProductForTest($set['id'],$set,$snap,$job,static function(): void {
+        throw new RuntimeException('injected new product failure');
+    });
+    throw new LogicException('Expected new product failure');
+} catch (RuntimeException $e) {
+    verify($e->getMessage(),'injected new product failure','new product fault');
+}
+verify($index->existingByCardIds(['NEW-LP'],'EN')['existing'],[],'failed creation leaves no parent');
+verify((int)$wpdb->get_var("SELECT COUNT(*) FROM {$txTable}"),$beforeNew,'failed creation leaves no history');
+$createdNew = $import->createConditionProductForTest($set['id'],$set,$snap,$job);
+$createdNewParent = $createdNew['post_id'];
+$createdNewLp = $createdNew['variation_id'];
+verify($createdNew['sku'],'EN-NEW-009-NORMAL-LP','existing SKU policy and condition');
+verify(array_keys(\NPS\Core\ConditionProducts::stockProducts($createdNewParent)),['lp'],'only requested condition created');
+verify(wc_get_product($createdNewLp)->get_stock_quantity(),3,'initial LP quantity');
+verify((float)wc_get_product($createdNewLp)->get_regular_price(),12.5,'staged price saved');
+verify(get_post_meta($createdNewParent,\NPS\Core\ConditionVariationWriter::BASE_SKU_META,true),'EN-NEW-009-NORMAL','base SKU independent of existing conditions');
+verify(get_post_meta($createdNewParent,LegacyStockReference::META_NM_VARIATION_ID,false),[],'no legacy migration marker for new product');
+$listedNew = array_values(array_filter($history->listTransactions('',100,0,0),static fn($r)=>$r['id']===$createdNew['transaction_id']))[0];
+verify($listedNew['lines'][0]['condition'],'lp','first creation records LP');
+verify($listedNew['lines'][0]['product_id'],$createdNewLp,'first creation references stock-bearing variant');
+try {
+    $import->createConditionProductForTest($set['id'],$set,$snap,$job);
+    throw new LogicException('Expected duplicate product rejection');
+} catch (DomainException $e) {}
+verify($history->applyConditionInventoryForTest([
+    ['parent_id'=>$createdNewParent,'variation_id'=>null,'condition'=>'nm','before'=>0,'after'=>2],
+]),$createdNew['transaction_id'],'NM can be added later to same normal transaction');
+$newNm = \NPS\Core\ConditionProducts::stockProduct($createdNewParent,'nm');
+verify($newNm->get_sku('edit'),'EN-NEW-009-NORMAL','later NM receives base SKU');
+verify($newNm->get_stock_quantity(),2,'later NM stock');
+verify($history->rollbackTransaction($createdNew['transaction_id'])['ok'],true,'new product rollback uses common path');
+verify(wc_get_product($createdNewLp)->get_stock_quantity(),0,'rollback initial LP');
+verify(wc_get_product($newNm->get_id())->get_stock_quantity(),0,'rollback later NM');
+verify(wc_get_product($createdNewParent)->is_type('variable'),true,'new parent retained');
+
 $parentWithStock = wc_get_product($historyId);
 $parentWithStock->set_manage_stock(true);
 $parentWithStock->set_stock_quantity(2);

@@ -148,3 +148,10 @@ Next stages: isolate explicitly triggered migration in a removable module; updat
 - The row receives the new product ID even when saving the price fails; the price input shows the error and remains retryable. The confirmed saved value is updated only after a valid response. A newer edit made while the initial price save is pending is not overwritten and is handed back to the existing price handler.
 - Applies to the shared stock-autocreate script, without changing condition logic, SKU rules, or the bulk import contract. Bulk creation already has a separate staged-price path; its independent error handling is not changed in this fix.
 - Regression tests use the shared script's actual event handlers and simulated AJAX/DOM. No live webshop deployment.
+
+## 0.9.0-alpha.16 — new product initialization
+
+- Shared import service has a disposable-test-only new-product flow using the existing game builder draft contract and existing game-specific base SKU construction. A new draft becomes a variable parent, with exactly the requested initial condition, quantity, optional regular price, and explicit ordinary creation history.
+- The common SKU policy records a base SKU on both newly initialized and migrated parents. Later conditions (including NM if initially absent) use the same policy. No empty NM variant is required and no existing SKU is renamed. This is intentionally not the future SKU redesign.
+- New products do not receive a legacy migration marker. Rollback uses the same stock-bearing references and leaves empty condition variants/parent in place.
+- Tests use a fixture game builder, not the five real media-fetching game builders. Production entry points, global write coordination, recovery, media side effects, UI and migration remain inactive.

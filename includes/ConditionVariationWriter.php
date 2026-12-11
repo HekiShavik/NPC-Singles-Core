@@ -14,33 +14,47 @@ final class ConditionVariationWriter
 {
     private function __construct() {}
 
-    /**
-     * A new non-NM variant uses the existing NM SKU as its base.
-     * NM always retains the original SKU. Never copy a price or change an
-     * existing SKU. The caller serializes the parent and validates identity.
-     */
-    public static function newConditionSku(int $parentId, string $condition): string
+    public const BASE_SKU_META = '_nps_condition_base_sku';
+
+    /** A single SKU policy, independent of which stands already exist. */
+    public static function skuForCondition(string $base, string $condition): string
     {
         $slug = Condition::normalize($condition);
-        if ($slug === null || $slug === Condition::DEFAULT) {
-            throw new \InvalidArgumentException('Vælg en anden stand end NM.');
+        if ($slug === null || $base === '' || trim($base) !== $base) {
+            throw new \InvalidArgumentException('Ugyldig stand eller grundvarenummer.');
         }
-        $nm = ConditionProducts::stockProduct($parentId, Condition::DEFAULT);
-        if (!$nm instanceof \WC_Product_Variation || !$nm->get_manage_stock('edit')) {
-            throw new \DomainException('Varen mangler en gyldig NM-variant.');
+        return $slug === Condition::DEFAULT ? $base : $base . '-' . strtoupper($slug);
+    }
+
+    /** Set the base once, for both new and migrated parents. */
+    public static function setBaseSku(int $parentId, string $base): void
+    {
+        self::skuForCondition($base, Condition::DEFAULT);
+        $parent = ConditionProducts::parent($parentId);
+        if (!$parent->is_type('variable') || (int)$parent->get_id() !== $parentId) {
+            throw new \DomainException('Grundvarenummer kræver et variabelt hovedprodukt.');
         }
-        $base = trim((string)$nm->get_sku('edit'));
-        if ($base === '' || $base !== $nm->get_sku('edit')) {
-            throw new \DomainException('NM-varianten mangler et gyldigt varenummer.');
+        $values = get_post_meta($parentId, self::BASE_SKU_META, false);
+        if ($values === [$base]) return;
+        if ($values || !add_post_meta($parentId, self::BASE_SKU_META, $base, true)) {
+            throw new \DomainException('Grundvarenummeret kunne ikke gemmes entydigt.');
         }
-        $sku = $base . '-' . strtoupper($slug);
+    }
+
+    public static function newConditionSku(int $parentId, string $condition): string
+    {
+        $values = get_post_meta($parentId, self::BASE_SKU_META, false);
+        if (count($values) !== 1 || !is_string($values[0])) {
+            throw new \DomainException('Varen mangler et entydigt grundvarenummer.');
+        }
+        $sku = self::skuForCondition($values[0], $condition);
         if (wc_get_product_id_by_sku($sku)) {
             throw new \DomainException('Standvariantens varenummer er allerede i brug.');
         }
         return $sku;
     }
 
-    /** Create only an absent non-NM variant, using the common SKU rule. */
+    /** Create only an absent stand, using the common SKU rule. */
     public static function createCondition(int $parentId, string $condition): \WC_Product_Variation
     {
         if (ConditionProducts::stockProduct($parentId, $condition) !== null) {
