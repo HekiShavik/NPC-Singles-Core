@@ -69,6 +69,7 @@ class ProductIndex
                 $status = (string)get_post_status($pid);
                 $stock = get_post_meta($pid, '_stock', true);
                 $price = null;
+                $p = null;
                 if (function_exists('wc_get_product')) {
                     $p = wc_get_product($pid);
                     if ($p) {
@@ -87,6 +88,18 @@ class ProductIndex
                     'stock' => is_numeric($stock) ? (int)$stock : null,
                     'price' => $price,
                 ];
+                $view = $p ? ConditionStockView::forProduct($p) : [
+                    'product_type' => null, 'conditions' => [], 'condition_error' => 'Produktet kunne ikke læses.',
+                    'total_stock' => null, 'legacy_editable' => false,
+                ];
+                $entry += $view;
+                // Old scalar fields describe a simple product only. An
+                // arbitrary variant or the sum must not become an editable
+                // stock/price value attached to a variable parent ID.
+                if (!$view['legacy_editable']) {
+                    $entry['stock'] = null;
+                    $entry['price'] = null;
+                }
                 if (!isset($existing[$key]) || $rank($status) > $rank((string)$existing[$key]['status'])) $existing[$key] = $entry;
             }
             wp_reset_postdata();
