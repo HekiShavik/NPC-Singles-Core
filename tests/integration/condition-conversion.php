@@ -333,7 +333,6 @@ verify($listed['delta_total'],5,'batch net quantity');
 verify(array_column($listed['lines'],'condition'),['nm','lp'],'distinct stored conditions');
 verify(array_column($listed['lines'],'product_id'),[$nmId,$lp->get_id()],'explicit variation IDs');
 verify(array_column($listed['lines'],'parent_id'),[$historyId,$historyId],'shared parent identity');
-verify($history->rollbackTransaction($inventoryId)['ok'],false,'old rollback cannot mutate variant batch');
 try {
     $history->applyConditionInventoryForTest($changes);
     throw new LogicException('Expected stale quantity rejection');
@@ -364,6 +363,58 @@ verify($explicitPreview['moves'][0]['parent_id'],$explicitId,'explicit NM parent
 verify(\NPS\Core\HistoryStockReference::resolve(['product_id'=>$explicitNm,'meta_json'=>json_encode(['condition'=>'nm','parent_id'=>$explicitId])])->get_id(),$explicitNm,'common reference resolves explicit stock');
 
 verify($wpdb->get_results($wpdb->prepare("SELECT * FROM {$lineTable} WHERE transaction_id=%d ORDER BY id",$txId),ARRAY_A),$originalLines,'legacy lines unchanged by new registration');
+// Unified rollback reads both old and explicit references. The existing
+// NM and LP registration belongs to one ordinary transaction.
+$rollbackPlan = $history->previewInventoryRollback($inventoryId);
+verify($rollbackPlan['eligible'],true,'mixed condition inventory rollback eligible');
+verify(array_column($rollbackPlan['moves'],'condition'),['nm','lp'],'mixed conditions preserved');
+verify(array_column($rollbackPlan['moves'],'qty_before'),[7,2],'restore both original quantities');
+$beforeCount = (int)$wpdb->get_var("SELECT COUNT(*) FROM {$txTable}");
+$failed = $history->rollbackTransaction($inventoryId,static function(): void {
+    throw new RuntimeException('injected inventory rollback failure');
+});
+verify($failed['ok'],false,'injected rollback fails');
+verify($failed['message'],'injected inventory rollback failure','expected fault');
+verify(wc_get_product($nmId)->get_stock_quantity(),9,'failed rollback restores NM');
+verify(wc_get_product($lp->get_id())->get_stock_quantity(),6,'failed rollback preserves LP');
+verify((int)$wpdb->get_var("SELECT COUNT(*) FROM {$txTable}"),$beforeCount,'failed rollback removes history');
+$success = $history->rollbackTransaction($inventoryId);
+verify($success['ok'],true,'mixed stand rollback');
+verify(wc_get_product($nmId)->get_stock_quantity(),7,'rollback restores NM');
+verify(wc_get_product($lp->get_id())->get_stock_quantity(),2,'rollback restores LP');
+verify($history->rollbackTransaction($inventoryId)['ok'],false,'duplicate rollback rejected');
+$rollbackRows = $wpdb->get_results($wpdb->prepare("SELECT * FROM {$lineTable} WHERE transaction_id=%d ORDER BY id",$success['rollback_transaction_id']),ARRAY_A);
+verify(array_map(static fn($r)=>(int)$r['delta_qty'],$rollbackRows),[-2,-4],'ordinary inverse quantities');
+verify(array_map(static fn($r)=>json_decode($r['meta_json'],true)['condition'],$rollbackRows),['nm','lp'],'inverse stands');
+
+// A migrated created-product line must restore only NM stock, preserving
+// the parent and all other stands. No special transaction type.
+$created = fixture('FIX-ROLLBACK-CREATED',3,'publish','10');
+update_post_meta($created,'_nps_set_id','rollback-created-set');
+$history->recordCreatedProduct('rollback-created-set',['name'=>'Fixture'],$created,'FIX-ROLLBACK-CREATED','1','Fixture','normal','EN',0,3,'fixture');
+$createdTx = (int)$wpdb->get_var("SELECT MAX(id) FROM {$txTable}");
+$createdNm = TestConverter::convert($created,plan($created)['fingerprint']);
+$createdLp = \NPS\Core\ConditionVariationWriter::ensure($created,'lp','FIX-ROLLBACK-CREATED-LP');
+$createdLp->set_stock_quantity(2);
+$createdLp->set_stock_status('instock');
+$createdLp->save();
+$createdPlan = $history->previewInventoryRollback($createdTx);
+verify($createdPlan['eligible'],true,'legacy created history resolves');
+verify($createdPlan['moves'][0]['product_id'],$createdNm,'old ID resolves NM');
+verify($createdPlan['moves'][0]['delete_product'],false,'migrated parent must not be deleted');
+verify($history->rollbackTransaction($createdTx)['ok'],true,'legacy created rollback');
+verify(wc_get_product($createdNm)->get_stock_quantity(),0,'created NM stock removed');
+verify(wc_get_product($createdLp->get_id())->get_stock_quantity(),2,'unrelated LP retained');
+verify(wc_get_product($created)->is_type('variable'),true,'parent retained');
+
+// Existing simple created-product behavior remains available before migration.
+$simpleCreated = fixture('FIX-SIMPLE-ROLLBACK',2,'draft','10');
+update_post_meta($simpleCreated,'_nps_set_id','simple-rollback-set');
+$history->recordCreatedProduct('simple-rollback-set',['name'=>'Fixture'],$simpleCreated,'FIX-SIMPLE-ROLLBACK','1','Fixture','normal','EN',0,2,'fixture');
+$simpleTx = (int)$wpdb->get_var("SELECT MAX(id) FROM {$txTable}");
+verify($history->rollbackTransaction($simpleTx)['ok'],true,'simple created rollback');
+verify((bool)wc_get_product($simpleCreated),false,'simple product removed as before');
+
 $parentWithStock = wc_get_product($historyId);
 $parentWithStock->set_manage_stock(true);
 $parentWithStock->set_stock_quantity(2);
