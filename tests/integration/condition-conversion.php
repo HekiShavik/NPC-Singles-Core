@@ -536,6 +536,72 @@ verify(wc_get_product($createdNewLp)->get_stock_quantity(),0,'rollback initial L
 verify(wc_get_product($newNm->get_id())->get_stock_quantity(),0,'rollback later NM');
 verify(wc_get_product($createdNewParent)->is_type('variable'),true,'new parent retained');
 
+// Price and quantity are independent fields of the same stand. Price
+// changes alone do not create or append to inventory history.
+$priceCount = (int)$wpdb->get_var("SELECT COUNT(*) FROM {$txTable}");
+$priceLineCount = (int)$wpdb->get_var("SELECT COUNT(*) FROM {$lineTable}");
+$priceChange = ['parent_id'=>$createdNewParent,'variation_id'=>$createdNewLp,'condition'=>'lp',
+    'before'=>0,'after'=>0,'price_before'=>'12.50','price_after'=>'0'];
+verify($history->applyConditionInventoryForTest([$priceChange]),0,'price-only request has no inventory transaction');
+verify(wc_get_product($createdNewLp)->get_regular_price('edit'),'0','zero price saved');
+verify(wc_get_product($createdNewLp)->get_price('edit'),'0','zero active price');
+verify(wc_get_product($newNm->get_id())->get_regular_price('edit'),'','other stand unchanged');
+verify((int)$wpdb->get_var("SELECT COUNT(*) FROM {$txTable}"),$priceCount,'price-only creates no transaction');
+verify((int)$wpdb->get_var("SELECT COUNT(*) FROM {$lineTable}"),$priceLineCount,'price-only creates no lines');
+try {
+    $history->applyConditionInventoryForTest([$priceChange]);
+    throw new LogicException('Expected stale price rejection');
+} catch (DomainException $e) {}
+$combined = array_replace($priceChange,['after'=>5,'price_before'=>'0','price_after'=>'8.25']);
+try {
+    $history->applyConditionInventoryForTest([$combined],static function(): void {
+        throw new RuntimeException('injected price and stock failure');
+    });
+    throw new LogicException('Expected combined fault');
+} catch (RuntimeException $e) {
+    verify($e->getMessage(),'injected price and stock failure','combined fault');
+}
+verify(wc_get_product($createdNewLp)->get_stock_quantity(),0,'combined failure restores stock');
+verify(wc_get_product($createdNewLp)->get_regular_price('edit'),'0','combined failure restores price');
+$combinedTx = $history->applyConditionInventoryForTest([$combined]);
+verify($combinedTx>0,true,'combined creates stock transaction');
+verify(wc_get_product($createdNewLp)->get_stock_quantity(),5,'combined stock saved');
+verify(wc_get_product($createdNewLp)->get_regular_price('edit'),'8.25','combined price saved');
+$clear = array_replace($priceChange,['before'=>5,'after'=>5,'price_before'=>'8.25','price_after'=>'']);
+verify($history->applyConditionInventoryForTest([$clear]),0,'clear price has no stock transaction');
+verify(wc_get_product($createdNewLp)->get_regular_price('edit'),'','clear regular price');
+verify(wc_get_product($createdNewLp)->get_price('edit'),'','clear active price');
+verify(wc_get_product($createdNewLp)->get_stock_quantity(),5,'clear price retains stock');
+verify($history->rollbackTransaction($combinedTx)['ok'],true,'stock rollback remains available');
+verify(wc_get_product($createdNewLp)->get_stock_quantity(),0,'stock rollback restores quantity');
+verify(wc_get_product($createdNewLp)->get_regular_price('edit'),'','stock rollback does not revert price');
+
+// Price of an as-yet absent stand can be staged together with its first
+// stock change. No price-only creation of an empty stand.
+$withPrice = ['parent_id'=>$createdNewParent,'variation_id'=>null,'condition'=>'po',
+    'before'=>0,'after'=>2,'price_before'=>'','price_after'=>'2.50'];
+$history->applyConditionInventoryForTest([$withPrice]);
+$newPo = \NPS\Core\ConditionProducts::stockProduct($createdNewParent,'po');
+verify($newPo->get_stock_quantity(),2,'new PO quantity');
+verify((float)$newPo->get_regular_price('edit'),2.5,'new PO staged price');
+
+// Existing sale price and dates are not silently removed or invalidated.
+$saleVariant = wc_get_product($child);
+$saleFrom = $saleVariant->get_date_on_sale_from('edit')->getTimestamp();
+$saleTo = $saleVariant->get_date_on_sale_to('edit')->getTimestamp();
+$saleRequest = ['parent_id'=>$id,'variation_id'=>$child,'condition'=>'nm',
+    'before'=>8,'after'=>8,'price_before'=>'25','price_after'=>'19'];
+try {
+    $history->applyConditionInventoryForTest([$saleRequest]);
+    throw new LogicException('Expected incompatible sale rejection');
+} catch (DomainException $e) {}
+verify($history->applyConditionInventoryForTest([array_replace($saleRequest,['price_after'=>'30'])]),0,'valid regular price with sale');
+$saleVariant = wc_get_product($child);
+verify($saleVariant->get_regular_price('edit'),'30','sale regular price updated');
+verify($saleVariant->get_price('edit'),'20','sale remains active');
+verify($saleVariant->get_date_on_sale_from('edit')->getTimestamp(),$saleFrom,'sale start retained');
+verify($saleVariant->get_date_on_sale_to('edit')->getTimestamp(),$saleTo,'sale end retained');
+
 $parentWithStock = wc_get_product($historyId);
 $parentWithStock->set_manage_stock(true);
 $parentWithStock->set_stock_quantity(2);

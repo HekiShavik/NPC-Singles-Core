@@ -155,3 +155,10 @@ Next stages: isolate explicitly triggered migration in a removable module; updat
 - The common SKU policy records a base SKU on both newly initialized and migrated parents. Later conditions (including NM if initially absent) use the same policy. No empty NM variant is required and no existing SKU is renamed. This is intentionally not the future SKU redesign.
 - New products do not receive a legacy migration marker. Rollback uses the same stock-bearing references and leaves empty condition variants/parent in place.
 - Tests use a fixture game builder, not the five real media-fetching game builders. Production entry points, global write coordination, recovery, media side effects, UI and migration remain inactive.
+
+## 0.9.0-alpha.17 — independent condition price and stock
+
+- Common ConditionPrice validation/application used by new-product creation and the stand inventory writer. Optional expected/new regular price strings on the same mutation, decimal normalization without floats, blank distinct from zero.
+- Existing stand supports price-only update (return 0, no inventory history), stock-only update, or combined update. Missing stand may receive staged price alongside its first positive stock. No phantom empty variant for a price-only request. Expected old values protect against stale edits.
+- Preserve sale price/schedule if compatible; reject an incompatible regular price rather than silently removing a sale. Ordinary inventory rollback changes quantity only.
+- Integration tests exercise price-only, zero, clear, stale price, combined failure rollback, initial staged price on absent stand and retained sale. Test-only writer remains gated; no production API or deployment.
