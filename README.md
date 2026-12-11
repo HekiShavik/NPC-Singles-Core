@@ -127,3 +127,10 @@ Next stages: isolate explicitly triggered migration in a removable module; updat
 - Reclassification preview accepts both legacy and explicit NM lines, rejects mixed non-NM history and duplicate resolved stock references. Current scope is NM-to-other-condition correction; general reclassification of mixed stands is not implemented.
 - Real WooCommerce tests exercise distinct NM/LP lines, reused transaction, compaction, old NM display, explicit NM preview, stale and mismatched requests and injected rollback. Existing legacy rollback refuses variants pending unified variant-aware rollback.
 - Writes remain local disposable WP-CLI only; production coordination, idempotency, reservations, variant creation, ordinary rollback and admin controls are outstanding. No production migration or deployment.
+
+## 0.9.0-alpha.13 — unified ordinary inventory rollback
+
+- One read-only rollback plan resolves historical implicit NM and explicit variant references via HistoryStockReference and groups by the actual stock-bearing product. Validates identity, contiguous quantities, current stock and observed later history before any writes. Does not compact or rewrite source lines.
+- One ordinary rollback implementation creates the inverse history transaction and preserves recorded condition. A migrated creation rolls back only its NM quantity; the parent and other stands remain. Unmigrated simple creation retains existing delete semantics.
+- Variant execution is still gated to disposable local WP-CLI integration tests. Simple-product rollback remains available, with its existing non-atomic production limitation. Test transactions cover injected failure, mixed NM/LP, old created-product reference, preservation of other stands and simple-product rollback.
+- No production migration or variant admin write activation. Production-wide coordination and recovery remain required.

@@ -366,28 +366,7 @@ class InventoryHistory
                     throw new \DomainException('Produktet er ikke migreret til standvarianter.');
                 }
 
-                // Historical lines belong to a game-specific inventory table.
-                // Match that game's legacy identity metadata, not a SKU.
-                foreach (['card_id'=>'card_id','finish'=>'finish','language'=>'lang'] as $field=>$historyField) {
-                    $key = $this->meta($field);
-                    $values = $key !== '' ? get_post_meta($id, $key, false) : [];
-                    if (count($values) !== 1 || !is_scalar($values[0])) {
-                        throw new \DomainException('Produktets historiske kortidentitet er ikke entydig.');
-                    }
-                    $actual = trim((string)$values[0]);
-                    $expected = trim((string)($line[$historyField] ?? ''));
-                    if ($field === 'language') {
-                        $actual = strtoupper($actual);
-                        $expected = strtoupper($expected);
-                        if ($this->dbPrefix === 'psw') {
-                            if ($actual === 'JP') $actual = 'JA';
-                            if ($expected === 'JP') $expected = 'JA';
-                        }
-                    }
-                    if ($actual === '' || $actual !== $expected) {
-                        throw new \DomainException('Produktet matcher ikke transaktionens kortidentitet.');
-                    }
-                }
+                $this->assertHistoricalCardIdentity($id, $line);
                 $source = HistoryStockReference::resolve($line);
                 $destination = ConditionProducts::stockProduct($id, $slug);
                 if (!$source instanceof \WC_Product_Variation ||
@@ -928,232 +907,247 @@ class InventoryHistory
         }
     }
 
-    public function rollbackTransaction(int $transactionId): array
+    /** Both the old NM reference and the explicit variant reference use the
+     * same card identity check, independent of price, SKU or display name. */
+    private function assertHistoricalCardIdentity(int $id, array $line): void
+    {
+        foreach (['card_id'=>'card_id','finish'=>'finish','language'=>'lang'] as $field=>$historyField) {
+            $key = $this->meta($field);
+            $values = $key !== '' ? get_post_meta($id, $key, false) : [];
+            if (count($values) !== 1 || !is_scalar($values[0])) {
+                throw new \DomainException('Produktets historiske kortidentitet er ikke entydig.');
+            }
+            $actual = trim((string)$values[0]);
+            $expected = trim((string)($line[$historyField] ?? ''));
+            if ($field === 'language') {
+                $actual = strtoupper($actual);
+                $expected = strtoupper($expected);
+                if ($this->dbPrefix === 'psw') {
+                    if ($actual === 'JP') $actual = 'JA';
+                    if ($expected === 'JP') $expected = 'JA';
+                }
+            }
+            if ($actual === '' || $actual !== $expected) {
+                throw new \DomainException('Produktet matcher ikke transaktionens kortidentitet.');
+            }
+        }
+    }
+
+    /**
+     * Read-only rollback plan for ordinary inventory history. Group by the
+     * resolved stock-bearing ID, not the historical row's parent/child format.
+     * Preserve the raw history lines. Never delete a variable parent or child
+     * merely because its old transaction originally created a simple product.
+     */
+    public function previewInventoryRollback(int $transactionId): array
     {
         global $wpdb;
-
-        $transactionId = (int)$transactionId;
-        if ($transactionId <= 0) {
-            return ['ok' => false, 'message' => 'Ugyldig transaktion.'];
+        if ($transactionId <= 0) throw new \InvalidArgumentException('Ugyldig transaktion.');
+        $tx = $wpdb->get_row($wpdb->prepare(
+            "SELECT * FROM {$this->transactionsTable} WHERE id = %d", $transactionId
+        ), ARRAY_A);
+        if ($wpdb->last_error || !$tx) throw new \DomainException('Transaktionen findes ikke.');
+        if ($tx['type'] !== 'normal' || !empty($tx['rolled_back_at']) || $this->conditionChangeId($transactionId)) {
+            throw new \DomainException('Transaktionen kan ikke rulles tilbage.');
         }
-
-        $tx = $wpdb->get_row(
-            $wpdb->prepare("SELECT * FROM {$this->transactionsTable} WHERE id = %d", $transactionId),
-            ARRAY_A
-        );
-
-        if (!$tx) {
-            return ['ok' => false, 'message' => 'Transaktionen findes ikke.'];
-        }
-
-        if ((string)($tx['type'] ?? '') !== 'normal') {
-            return ['ok' => false, 'message' => 'Kun normale lagertransaktioner kan rulles tilbage.'];
-        }
-
-        if (!empty($tx['rolled_back_at'])) {
-            return ['ok' => false, 'message' => 'Transaktionen er allerede rullet tilbage.'];
-        }
-
-        if ($this->conditionChangeId($transactionId)) {
-            return ['ok' => false, 'message' => 'Transaktionen har en standændring og kan ikke rulles tilbage ad den gamle vej.'];
-        }
-        $this->compactTransactionLines($transactionId);
-
-        $lines = $wpdb->get_results(
-            $wpdb->prepare("SELECT * FROM {$this->linesTable} WHERE transaction_id = %d ORDER BY id ASC", $transactionId),
-            ARRAY_A
-        );
-
-        if (!$lines) {
-            return ['ok' => false, 'message' => 'Transaktionen har ingen linjer.'];
-        }
-
+        $linked = $wpdb->get_var($wpdb->prepare(
+            "SELECT id FROM {$this->transactionsTable} WHERE rollback_of = %d AND type = 'rollback' LIMIT 1",
+            $transactionId
+        ));
+        if ($wpdb->last_error) throw new \RuntimeException('Relateret historik kunne ikke læses.');
+        if ($linked !== null) throw new \DomainException('Transaktionen har allerede en rollback.');
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT * FROM {$this->linesTable} WHERE transaction_id = %d ORDER BY id ASC", $transactionId
+        ), ARRAY_A);
+        if ($wpdb->last_error || !$rows) throw new \DomainException('Transaktionen har ingen læsbare linjer.');
         $effective = [];
         $conflicts = [];
-
-        foreach ((array)$lines as $line) {
-            $action = (string)($line['action'] ?? '');
-            $productId = (int)($line['product_id'] ?? 0);
-            $key = $productId > 0
-                ? 'p:' . $productId
-                : 'c:' . (string)($line['card_id'] ?? '') . '|' . (string)($line['finish'] ?? '') . '|' . (string)($line['lang'] ?? '');
-
-            if ($action === 'deleted_product') {
-                $conflicts[] = [
-                    'line_id' => (int)($line['id'] ?? 0),
-                    'product_id' => $productId,
-                    'card' => $this->lineTitle($line),
-                    'message' => 'Produktet blev fysisk slettet. V1 rollback kan ikke genskabe slettede produkter automatisk.',
-                ];
-                continue;
-            }
-
-            if ($action !== 'stock_changed' && $action !== 'created_product') {
-                continue;
-            }
-
-            if ($productId <= 0 || get_post_type($productId) !== 'product') {
-                $conflicts[] = [
-                    'line_id' => (int)($line['id'] ?? 0),
-                    'product_id' => $productId,
-                    'card' => $this->lineTitle($line),
-                    'message' => 'Produktet findes ikke længere.',
-                ];
-                continue;
-            }
-
-            // This rollback implementation may physically delete a created product.
-            // Never run it against a variable parent, even if its raw stock happens
-            // to match the old transaction. A variant-aware path will be separate.
-            $legacyProduct = wc_get_product($productId);
-            if (!$legacyProduct || !$legacyProduct->is_type('simple')) {
-                $conflicts[] = [
-                    'line_id' => (int)($line['id'] ?? 0),
-                    'product_id' => $productId,
-                    'card' => $this->lineTitle($line),
-                    'message' => 'Varen kræver variantbevidst rollback. Ingen lagerændring kan udføres med den gamle rollback.',
-                ];
-                continue;
-            }
-
-            if (!isset($effective[$key])) {
-                $effective[$key] = [
-                    'product_id' => $productId,
-                    'card_id' => (string)($line['card_id'] ?? ''),
-                    'card_number' => (string)($line['card_number'] ?? ''),
-                    'card_name' => $this->decodeText((string)($line['card_name'] ?? '')),
-                    'finish' => (string)($line['finish'] ?? ''),
-                    'lang' => (string)($line['lang'] ?? ''),
-                    'action' => $action,
-                    'qty_before' => (int)($line['qty_before'] ?? 0),
-                    'qty_after' => (int)($line['qty_after'] ?? 0),
-                    'line_ids' => [(int)($line['id'] ?? 0)],
-                ];
-            } else {
-                if ($action === 'created_product') {
-                    $effective[$key]['action'] = 'created_product';
+        foreach ($rows as $line) {
+            try {
+                $action = $line['action'];
+                $before = (int)$line['qty_before'];
+                $after = (int)$line['qty_after'];
+                if (!in_array($action, ['stock_changed','created_product'], true)) {
+                    throw new \DomainException('Historiklinjen kan ikke genskabes automatisk.');
                 }
-                $effective[$key]['qty_after'] = (int)($line['qty_after'] ?? 0);
-                $effective[$key]['line_ids'][] = (int)($line['id'] ?? 0);
-            }
-        }
-
-        foreach ($effective as $item) {
-            $current = (int)get_post_meta((int)$item['product_id'], $this->stockMeta, true);
-            $expected = (int)$item['qty_after'];
-
-            if ($current !== $expected) {
+                if ($before < 0 || $after < 0 || (string)$before !== (string)$line['qty_before']
+                    || (string)$after !== (string)$line['qty_after']
+                    || (string)($after-$before) !== (string)$line['delta_qty']
+                    || ($action === 'created_product' && $before !== 0)) {
+                    throw new \DomainException('Historiklinjens lagerantal er ugyldigt.');
+                }
+                $identity = HistoryStockReference::identity($line);
+                $this->assertHistoricalCardIdentity($identity['parent_id'], $line);
+                $product = HistoryStockReference::resolve($line);
+                $id = (int)$product->get_id();
+                if (!$product->get_manage_stock('edit') || $product->get_backorders('edit') !== 'no') {
+                    throw new \DomainException('Produktet ejer ikke et understøttet lager.');
+                }
+                if (isset($effective[$id])) {
+                    $item = &$effective[$id];
+                    if ($item['qty_after'] !== $before || $action === 'created_product' ||
+                        $item['parent_id'] !== $identity['parent_id'] ||
+                        $item['condition'] !== $identity['condition'] ||
+                        $item['card_id'] !== (string)$line['card_id'] ||
+                        $item['finish'] !== (string)$line['finish']) {
+                        unset($item);
+                        throw new \DomainException('Historiklinjerne er ikke sammenhængende.');
+                    }
+                    $item['qty_after'] = $after;
+                    $item['line_ids'][] = (int)$line['id'];
+                    unset($item);
+                    continue;
+                }
+                $effective[$id] = [
+                    'product_id'=>$id,
+                    'parent_id'=>$identity['parent_id'],
+                    'condition'=>$identity['condition'],
+                    'card_id'=>(string)$line['card_id'],
+                    'card_number'=>(string)$line['card_number'],
+                    'card_name'=>(string)$line['card_name'],
+                    'finish'=>(string)$line['finish'],
+                    'lang'=>(string)$line['lang'],
+                    'action'=>$action,
+                    'qty_before'=>$before,
+                    'qty_after'=>$after,
+                    'line_ids'=>[(int)$line['id']],
+                    'delete_product'=>$action === 'created_product' && $product->is_type('simple'),
+                    'is_variation'=>$product->is_type('variation'),
+                ];
+            } catch (\Throwable $e) {
                 $conflicts[] = [
-                    'product_id' => (int)$item['product_id'],
-                    'card' => $this->lineTitle($item),
-                    'expected_stock' => $expected,
-                    'actual_stock' => $current,
-                    'message' => 'Nuværende lager matcher ikke transaktionens forventede slutværdi.',
+                    'line_id'=>(int)$line['id'],'product_id'=>(int)$line['product_id'],
+                    'card'=>$this->lineTitle($line),'message'=>$e->getMessage(),
                 ];
             }
         }
-
-        if ($conflicts) {
-            return [
-                'ok' => false,
-                'message' => 'Rollback stoppet pga. konflikt. Ingen ændringer er udført.',
-                'conflicts' => $conflicts,
-            ];
-        }
-
-        if (!$effective) {
-            return ['ok' => false, 'message' => 'Der er ingen rollback-egnede lagerlinjer i transaktionen.'];
-        }
-
-        $rollbackTxId = $this->createTransaction(
-            (string)($tx['set_id'] ?? ''),
-            (string)($tx['set_name'] ?? ''),
-            (string)($tx['lang'] ?? ''),
-            'rollback',
-            $transactionId
-        );
-
-        if ($rollbackTxId <= 0) {
-            return ['ok' => false, 'message' => 'Kunne ikke oprette rollback-transaktion.'];
-        }
-
-        $changed = [];
         foreach ($effective as $item) {
-            $productId = (int)$item['product_id'];
-            $before = (int)get_post_meta($productId, $this->stockMeta, true);
-            $target = max(0, (int)$item['qty_before']);
-
-            $createdProduct = (string)$item['action'] === 'created_product';
-
-            if (!$createdProduct) {
-                update_post_meta($productId, '_manage_stock', 'yes');
-                update_post_meta($productId, $this->stockMeta, $target);
-                update_post_meta($productId, '_stock_status', $target > 0 ? 'instock' : 'outofstock');
+            $product = wc_get_product($item['product_id']);
+            $qty = $product ? $product->get_stock_quantity('edit') : null;
+            if ($qty === null || (string)$qty !== (string)$item['qty_after']) {
+                $conflicts[] = ['product_id'=>$item['product_id'],'card'=>$this->lineTitle($item),
+                    'expected_stock'=>$item['qty_after'],'actual_stock'=>$qty,
+                    'message'=>'Nuværende lager matcher ikke transaktionens forventede slutværdi.'];
+                continue;
             }
+            // The old parent ID only aliases NM, never another condition.
+            $aliasId = $item['condition'] === Condition::DEFAULT ? $item['parent_id'] : $item['product_id'];
+            $later = $wpdb->get_var($wpdb->prepare(
+                "SELECT l.id FROM {$this->linesTable} l
+                 INNER JOIN {$this->transactionsTable} t ON t.id = l.transaction_id
+                 WHERE l.product_id IN (%d,%d) AND t.id <> %d
+                   AND (t.id > %d OR t.updated_at > %s) LIMIT 1",
+                $item['product_id'],$aliasId,$transactionId,$transactionId,(string)$tx['updated_at']
+            ));
+            if ($wpdb->last_error) throw new \RuntimeException('Senere lagerhistorik kunne ikke læses.');
+            if ($later !== null) {
+                $conflicts[] = ['product_id'=>$item['product_id'],'card'=>$this->lineTitle($item),
+                    'message'=>'Der er senere lagerhistorik på standen.'];
+            }
+        }
+        return ['transaction_id'=>$transactionId,'set_id'=>(string)$tx['set_id'],
+            'set_name'=>(string)$tx['set_name'],'lang'=>(string)$tx['lang'],
+            'moves'=>array_values($effective),'conflicts'=>$conflicts,'eligible'=>!$conflicts && (bool)$effective];
+    }
 
-            $this->insertLine($rollbackTxId, [
-                'product_id' => $productId,
-                'card_id' => (string)$item['card_id'],
-                'card_number' => (string)$item['card_number'],
-                'card_name' => (string)$item['card_name'],
-                'finish' => (string)$item['finish'],
-                'lang' => (string)$item['lang'],
-                'action' => 'rollback_' . (string)$item['action'],
-                'qty_before' => $before,
-                'qty_after' => $target,
-                'meta' => [
-                    'rollback_of' => $transactionId,
-                    'original_line_ids' => (array)$item['line_ids'],
-                    'product_deleted' => $createdProduct,
-                ],
-            ]);
-
-            if ($createdProduct) {
-                // The product did not exist before the original transaction. Restoring
-                // the pre-transaction state therefore means removing it completely.
-                // We deliberately call WordPress directly here, so this rollback-internal
-                // deletion does not create a new normal inventory-history transaction.
-                $deleted = wp_delete_post($productId, true);
-                if (!$deleted) {
-                    return [
-                        'ok' => false,
-                        'message' => 'Rollback kunne ikke fjerne en vare, som blev oprettet af transaktionen.',
-                        'product_id' => $productId,
-                    ];
+    /**
+     * One rollback implementation. Variant writes are still restricted to
+     * the disposable integration environment until production coordination
+     * is ready. Existing simple-product rollback remains available; it has
+     * the same non-atomic production limitation as before.
+     */
+    public function rollbackTransaction(int $transactionId, ?callable $afterFirstWrite = null): array
+    {
+        global $wpdb;
+        $test = defined('WP_CLI') && WP_CLI && wp_get_environment_type() === 'local'
+            && defined('NPS_CONDITION_MIGRATION_TEST_ONLY') && NPS_CONDITION_MIGRATION_TEST_ONLY === true;
+        $started = false;
+        try {
+            if ($afterFirstWrite !== null && !$test) throw new \LogicException('Fejlinjektion er kun til test.');
+            if ($test) {
+                if ($wpdb->query('START TRANSACTION') === false) throw new \RuntimeException('Kunne ikke starte testtransaktion.');
+                $started = true;
+            }
+            $plan = $this->previewInventoryRollback($transactionId);
+            if (!$plan['eligible']) {
+                if ($started) $wpdb->query('ROLLBACK');
+                return ['ok'=>false,'message'=>'Rollback stoppet pga. konflikt. Ingen lagerændringer er udført.',
+                    'conflicts'=>$plan['conflicts']];
+            }
+            foreach ($plan['moves'] as $item) {
+                if ($item['is_variation'] && !$test) {
+                    return ['ok'=>false,'message'=>'Standbevidst rollback er endnu ikke aktiveret i produktion.'];
                 }
             }
 
-            $changed[] = [
-                'product_id' => $productId,
-                'card' => $this->lineTitle($item),
-                'qty_before' => $before,
-                'qty_after' => $target,
-                'deleted' => $createdProduct,
-            ];
+            $rollbackId = $this->createTransaction($plan['set_id'],$plan['set_name'],$plan['lang'],'rollback',$transactionId);
+            if (!$rollbackId) throw new \RuntimeException('Kunne ikke oprette rollback-transaktion.');
+            $parents = [];
+            $changed = [];
+            foreach ($plan['moves'] as $index=>$item) {
+                $id = $item['product_id'];
+                $product = wc_get_product($id);
+                if (!$product || (string)$product->get_stock_quantity('edit') !== (string)$item['qty_after']) {
+                    throw new \DomainException('Lageret er ændret siden rollback-planen.');
+                }
+                $target = $item['qty_before'];
+                $delete = $item['delete_product'];
+                if (!$delete) {
+                    $product->set_stock_quantity($target);
+                    $product->set_stock_status($target > 0 ? 'instock' : 'outofstock');
+                    if ((int)$product->save() <= 0 || $wpdb->last_error) {
+                        throw new \RuntimeException('Lageret kunne ikke genskabes.');
+                    }
+                    if ($item['is_variation']) $parents[$item['parent_id']] = true;
+                }
+                if (!$this->insertLine($rollbackId, [
+                    'product_id'=>$id,'card_id'=>$item['card_id'],'card_number'=>$item['card_number'],
+                    'card_name'=>$item['card_name'],'finish'=>$item['finish'],'lang'=>$item['lang'],
+                    'action'=>$delete ? 'rollback_created_product' : 'rollback_stock_changed',
+                    'qty_before'=>$item['qty_after'],'qty_after'=>$target,
+                    'meta'=>['parent_id'=>$item['parent_id'],'condition'=>$item['condition'],
+                        'rollback_of'=>$transactionId,'original_line_ids'=>$item['line_ids'],'product_deleted'=>$delete],
+                ])) throw new \RuntimeException('Rollback-linjen kunne ikke gemmes.');
+                if ($delete && !wp_delete_post($id,true)) throw new \RuntimeException('Varen kunne ikke fjernes.');
+                $changed[] = ['product_id'=>$id,'card'=>$this->lineTitle($item),
+                    'condition'=>$item['condition'],'qty_before'=>$item['qty_after'],'qty_after'=>$target,'deleted'=>$delete];
+                if ($index === 0 && $afterFirstWrite !== null) $afterFirstWrite();
+            }
+            foreach (array_keys($parents) as $parentId) {
+                \WC_Product_Variable::sync($parentId);
+                wc_delete_product_transients($parentId);
+            }
+            if ($test) wp_cache_flush();
+            foreach ($plan['moves'] as $item) {
+                $fresh = wc_get_product($item['product_id']);
+                if ($item['delete_product'] ? (bool)$fresh :
+                    (!$fresh || (string)$fresh->get_stock_quantity('edit') !== (string)$item['qty_before'])) {
+                    throw new \RuntimeException('Verifikation af rollback-lageret fejlede.');
+                }
+            }
+            $summary = $wpdb->get_row($wpdb->prepare(
+                "SELECT COUNT(*) AS line_count, COALESCE(SUM(delta_qty), 0) AS delta_total FROM {$this->linesTable} WHERE transaction_id = %d",
+                $rollbackId
+            ), ARRAY_A);
+            $net = array_sum(array_map(static fn(array $item): int=>$item['qty_before']-$item['qty_after'],$plan['moves']));
+            if ($wpdb->last_error || !$summary || (int)$summary['line_count'] !== count($plan['moves'])
+                || (int)$summary['delta_total'] !== $net) throw new \RuntimeException('Rollback-historikken kunne ikke verificeres.');
+            $now = current_time('mysql');
+            $user = $this->currentUser();
+            $marked = $wpdb->update($this->transactionsTable, [
+                'rolled_back_at'=>$now,'rolled_back_by_user_id'=>(int)$user['id'],'updated_at'=>$now,
+            ], ['id'=>$transactionId], ['%s','%d','%s'], ['%d']);
+            if ($marked !== 1) throw new \RuntimeException('Rollback kunne ikke markeres.');
+            if ($started && $wpdb->query('COMMIT') === false) throw new \RuntimeException('Testtransaktionen kunne ikke committes.');
+            return ['ok'=>true,'message'=>'Transaktionen er rullet tilbage.',
+                'rollback_transaction_id'=>$rollbackId,'changed'=>$changed];
+        } catch (\Throwable $e) {
+            if ($started) {
+                $wpdb->query('ROLLBACK');
+                wp_cache_flush();
+            }
+            return ['ok'=>false,'message'=>$e->getMessage()];
         }
-
-        $now = current_time('mysql');
-        $user = $this->currentUser();
-        $wpdb->update(
-            $this->transactionsTable,
-            [
-                'rolled_back_at' => $now,
-                'rolled_back_by_user_id' => (int)$user['id'],
-                'updated_at' => $now,
-            ],
-            ['id' => $transactionId],
-            ['%s', '%d', '%s'],
-            ['%d']
-        );
-
-        $this->touchTransaction($rollbackTxId);
-
-        return [
-            'ok' => true,
-            'message' => 'Transaktionen er rullet tilbage.',
-            'rollback_transaction_id' => $rollbackTxId,
-            'changed' => $changed,
-        ];
     }
 
     private function appendNormalLine(string $setId, string $setName, string $lang, array $line): void
