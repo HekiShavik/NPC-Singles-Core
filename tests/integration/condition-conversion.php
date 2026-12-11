@@ -688,6 +688,61 @@ try {
 verify(wc_get_product($createdNewLp)->get_stock_quantity(),1,'stale admin write leaves stock unchanged');
 wp_set_current_user(0);
 
+// Authenticated history action: plan approval, real reservation check,
+// permission validation and one shared correction/reversal implementation.
+$adminHistoryParent = fixture('FIX-ADMIN-HISTORY',5,'publish','10');
+update_post_meta($adminHistoryParent,'_nps_set_id','admin-history-set');
+wp_set_current_user($adminUser->ID);
+$history->recordStockChangeForProduct($adminHistoryParent,2,5,'fixture');
+$adminHistoryTx = (int)$wpdb->get_var("SELECT MAX(id) FROM {$txTable}");
+$adminHistoryNm = TestConverter::convert($adminHistoryParent,plan($adminHistoryParent)['fingerprint']);
+$adminPreview = $history->previewConditionHistoryAction('fixture',$adminHistoryTx,'lp');
+verify($adminPreview['eligible'],true,'admin reclassification preview');
+verify($adminPreview['quantity'],3,'only recorded cards moved');
+$fingerprint = \NPS\Core\InventoryHistory::conditionHistoryFingerprint($adminPreview);
+wp_set_current_user(0);
+try {
+    $history->applyConditionHistoryAction('fixture',$adminHistoryTx,'lp',$fingerprint,true);
+    throw new RuntimeException('Expected permission rejection');
+} catch (DomainException $e) {}
+wp_set_current_user($adminUser->ID);
+try {
+    $history->applyConditionHistoryAction('unknown',$adminHistoryTx,'lp',$fingerprint,true);
+    throw new RuntimeException('Expected game rejection');
+} catch (DomainException $e) {}
+try {
+    $history->applyConditionHistoryAction('fixture',$adminHistoryTx,'lp',str_repeat('0',64),true);
+    throw new RuntimeException('Expected stale fingerprint rejection');
+} catch (DomainException $e) {}
+$wpdb->insert($wpdb->prefix . 'wc_reserved_stock',[
+    'order_id'=>999999,'product_id'=>$adminHistoryNm,'stock_quantity'=>1,
+    'timestamp'=>gmdate('Y-m-d H:i:s',time()-60),'expires'=>gmdate('Y-m-d H:i:s',time()+3600),
+]);
+verify((bool)\NPS\Core\StockReservations::forProducts([$adminHistoryNm]),true,'reservation fixture active');
+try {
+    $history->applyConditionHistoryAction('fixture',$adminHistoryTx,'lp',$fingerprint,true);
+    throw new RuntimeException('Expected reservation rejection');
+} catch (DomainException $e) {
+    verify($e->getMessage(),'Der er aktive lagerreservationer på varen.','live reservation blocks correction');
+}
+verify(wc_get_product($adminHistoryNm)->get_stock_quantity(),5,'reservation rejection preserves NM');
+$wpdb->delete($wpdb->prefix . 'wc_reserved_stock',['order_id'=>999999,'product_id'=>$adminHistoryNm]);
+$adminCorrection = $history->applyConditionHistoryAction('fixture',$adminHistoryTx,'lp',$fingerprint,true);
+$adminHistoryLp = \NPS\Core\ConditionProducts::stockProduct($adminHistoryParent,'lp');
+verify(wc_get_product($adminHistoryNm)->get_stock_quantity(),2,'admin correction NM');
+verify($adminHistoryLp->get_stock_quantity(),3,'admin correction LP');
+try {
+    $history->applyConditionHistoryAction('fixture',$adminHistoryTx,'lp',$fingerprint,true);
+    throw new RuntimeException('Expected duplicate correction rejection');
+} catch (DomainException $e) {}
+$adminReversePreview = $history->previewConditionHistoryAction('fixture',$adminCorrection,'reverse');
+$adminReverse = $history->applyConditionHistoryAction('fixture',$adminCorrection,'reverse',
+    \NPS\Core\InventoryHistory::conditionHistoryFingerprint($adminReversePreview));
+verify($adminReverse>0,true,'admin reversal records history');
+verify(wc_get_product($adminHistoryNm)->get_stock_quantity(),5,'admin reversal restores NM');
+verify(wc_get_product($adminHistoryLp->get_id())->get_stock_quantity(),0,'admin reversal restores LP');
+wp_set_current_user(0);
+
 $parentWithStock = wc_get_product($historyId);
 $parentWithStock->set_manage_stock(true);
 $parentWithStock->set_stock_quantity(2);

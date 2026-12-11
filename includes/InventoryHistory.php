@@ -448,12 +448,84 @@ class InventoryHistory
         return (int)$id;
     }
 
-    /**
-     * Experimental writer for the disposable integration environment only.
-     * No production hook, admin action or public endpoint calls this method.
-     * Requires an exclusive database without competing writers or side effects.
-     * Replace this entry point when a production transaction coordinator exists.
-     */
+    /** Authenticated history preview. The target is a canonical stand or
+     * the explicit reverse operation. No mutations are performed here. */
+    public function previewConditionHistoryAction(string $gameId, int $transactionId, string $target): array
+    {
+        ConditionRuntime::assertAdmin();
+        if ($target !== 'reverse' && (Condition::normalize($target) !== $target || $target === Condition::DEFAULT)) {
+            throw new \InvalidArgumentException('Ugyldig standændring.');
+        }
+        $plan = $target === 'reverse'
+            ? $this->previewConditionReversal($transactionId)
+            : $this->previewConditionReclassification($transactionId,$target);
+        $this->assertConditionHistoryPermissions($gameId,$plan,$target === 'reverse');
+        return $plan;
+    }
+
+    public static function conditionHistoryFingerprint(array $plan): string
+    {
+        $json = wp_json_encode($plan,JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if (!is_string($json)) throw new \RuntimeException('Standændringens plan kunne ikke læses.');
+        return hash('sha256',$json);
+    }
+
+    /** The fingerprint binds the administrator's approval to exact stock,
+     * variant IDs, history rows and warning state. Internal writer rechecks
+     * the complete plan and permissions again inside the database lock. */
+    public function applyConditionHistoryAction(string $gameId,int $transactionId,string $target,string $fingerprint,bool $confirmed = false): int
+    {
+        $preview = $this->previewConditionHistoryAction($gameId,$transactionId,$target);
+        if (!hash_equals(self::conditionHistoryFingerprint($preview),$fingerprint)) {
+            throw new \DomainException('Forhåndsvisningen er ændret. Hent en ny plan.');
+        }
+        return $target === 'reverse'
+            ? $this->reverseConditionReclassificationInternal($transactionId,$preview,$gameId,null)
+            : $this->applyConditionReclassificationInternal($transactionId,$target,$preview,$confirmed,$gameId,null);
+    }
+
+    private function assertConditionHistoryPermissions(string $gameId,array $plan,bool $reverse): void
+    {
+        ConditionRuntime::assertAdmin();
+        foreach ($plan['moves'] as $move) {
+            if ($reverse) {
+                ConditionRuntime::assertCanEdit($gameId,$move['parent_id'],$move['product_id']);
+                $this->assertHistoricalCardIdentity($move['parent_id'],[
+                    'card_id'=>$move['card_id'],'finish'=>$move['finish'],'lang'=>$move['language'],
+                ]);
+            } else {
+                ConditionRuntime::assertCanEdit($gameId,$move['parent_id'],$move['source_id']);
+                ConditionRuntime::assertCanEdit($gameId,$move['parent_id'],$move['target_id']);
+            }
+        }
+    }
+
+    private function conditionWriteTables(?string $gameId): array
+    {
+        global $wpdb;
+        $tables = $this->writeTables();
+        if ($gameId !== null) {
+            $tables[] = $wpdb->prefix . 'nps_set_status';
+            $tables[] = $wpdb->prefix . 'nps_set_card_presence';
+        }
+        return $tables;
+    }
+
+    private function assertConditionHistoryReservations(array $plan,bool $reverse): void
+    {
+        $ids = [];
+        foreach ($plan['moves'] as $move) {
+            $ids[] = $move['parent_id'];
+            if ($reverse) $ids[] = $move['product_id'];
+            else {
+                $ids[] = $move['source_id'];
+                if ($move['target_id'] !== null) $ids[] = $move['target_id'];
+            }
+        }
+        StockReservations::assertNone($ids);
+    }
+
+    /** Disposable integration entry; shares the production-gated writer. */
     public function applyConditionReclassificationForTest(
         int $transactionId,
         string $target,
@@ -466,14 +538,25 @@ class InventoryHistory
             || !defined('NPS_CONDITION_MIGRATION_TEST_ONLY') || NPS_CONDITION_MIGRATION_TEST_ONLY !== true) {
             throw new \LogicException('Standændring er endnu kun til isoleret integrationstest.');
         }
+        return $this->applyConditionReclassificationInternal($transactionId,$target,$expectedPreview,$confirmLaterMovements,null,$afterFirstMove);
+    }
+
+    private function applyConditionReclassificationInternal(int $transactionId,string $target,array $expectedPreview,bool $confirmLaterMovements,?string $gameId,?callable $afterFirstMove): int
+    {
+        global $wpdb;
+        $touched = [];
         try {
-            return InventoryWriteScope::run($this->writeTables(), function () use ($wpdb,$transactionId,$target,$expectedPreview,$confirmLaterMovements,$afterFirstMove): int {
+            return InventoryWriteScope::run($this->conditionWriteTables($gameId), function () use ($wpdb,$transactionId,$target,$expectedPreview,$confirmLaterMovements,$afterFirstMove,$gameId,&$touched): int {
                 $preview = $this->previewConditionReclassification($transactionId, $target);
                 if (!$preview['eligible'] || $preview !== $expectedPreview) {
                     throw new \DomainException('Standændringen er ikke længere identisk med den godkendte plan.');
                 }
                 if ($preview['requires_confirmation'] && !$confirmLaterMovements) {
                     throw new \DomainException('Senere lagerbevægelser skal bekræftes.');
+                }
+                if ($gameId !== null) {
+                    $this->assertConditionHistoryPermissions($gameId,$preview,false);
+                    $this->assertConditionHistoryReservations($preview,false);
                 }
                 $tx = $wpdb->get_row($wpdb->prepare(
                     "SELECT * FROM {$this->transactionsTable} WHERE id = %d", $transactionId
@@ -486,6 +569,7 @@ class InventoryHistory
 
                 foreach ($preview['moves'] as $index => $move) {
                     $parentId = $move['parent_id'];
+                    $touched[] = $parentId;
                     $source = ConditionProducts::stockProduct($parentId, Condition::DEFAULT);
                     $destination = ConditionProducts::stockProduct($parentId, $preview['target_condition']);
                     if (!$source instanceof \WC_Product_Variation || (int)$source->get_id() !== $move['source_id'] ||
@@ -500,9 +584,12 @@ class InventoryHistory
                         );
                     }
                     if (!$destination instanceof \WC_Product_Variation ||
-                        !$destination->get_manage_stock('edit') || !$source->get_manage_stock('edit')) {
-                        throw new \DomainException('Standvarianten ejer ikke sit lager.');
+                        !$destination->get_manage_stock('edit') || !$source->get_manage_stock('edit') ||
+                        $source->get_backorders('edit') !== 'no' || $destination->get_backorders('edit') !== 'no') {
+                        throw new \DomainException('Standvarianten har en lageropsætning, som ikke understøttes.');
                     }
+                    $touched[] = (int)$source->get_id();
+                    $touched[] = (int)$destination->get_id();
                     if ($move['source_after'] > 2147483647 || $move['target_after'] > 2147483647 ||
                         $move['source_before'] > 2147483647 || $move['target_before'] > 2147483647) {
                         throw new \DomainException('Lagerantal overstiger historiktabellens grænse.');
@@ -536,7 +623,8 @@ class InventoryHistory
                     \WC_Product_Variable::sync($parentId);
                     wc_delete_product_transients($parentId);
                     if ($index === 0 && $afterFirstMove !== null) $afterFirstMove();
-                    wp_cache_flush();
+                    if ($gameId === null) wp_cache_flush();
+                    else ConditionRuntime::invalidateProducts([$parentId,$source->get_id(),$destination->get_id()]);
                     $freshSource = wc_get_product($source->get_id());
                     $freshTarget = wc_get_product($destination->get_id());
                     if (!$freshSource || !$freshTarget ||
@@ -557,7 +645,8 @@ class InventoryHistory
                 return $correctionId;
             });
         } catch (\Throwable $e) {
-            wp_cache_flush();
+            if ($gameId === null) wp_cache_flush();
+            else ConditionRuntime::invalidateProducts($touched);
             throw $e;
         }
     }
@@ -702,10 +791,21 @@ class InventoryHistory
             || !defined('NPS_CONDITION_MIGRATION_TEST_ONLY') || NPS_CONDITION_MIGRATION_TEST_ONLY !== true) {
             throw new \LogicException('Fortrydelse er endnu kun til isoleret integrationstest.');
         }
+        return $this->reverseConditionReclassificationInternal($correctionId,$expectedPreview,null,$afterFirstWrite);
+    }
+
+    private function reverseConditionReclassificationInternal(int $correctionId,array $expectedPreview,?string $gameId,?callable $afterFirstWrite): int
+    {
+        global $wpdb;
+        $touched = [];
         try {
-            return InventoryWriteScope::run($this->writeTables(), function () use ($wpdb,$correctionId,$expectedPreview,$afterFirstWrite): int {
+            return InventoryWriteScope::run($this->conditionWriteTables($gameId), function () use ($wpdb,$correctionId,$expectedPreview,$afterFirstWrite,$gameId,&$touched): int {
                 $preview = $this->previewConditionReversal($correctionId);
                 if ($preview !== $expectedPreview) throw new \DomainException('Fortrydelsens plan er ændret.');
+                if ($gameId !== null) {
+                    $this->assertConditionHistoryPermissions($gameId,$preview,true);
+                    $this->assertConditionHistoryReservations($preview,true);
+                }
                 $tx = $wpdb->get_row($wpdb->prepare(
                     "SELECT * FROM {$this->transactionsTable} WHERE id = %d", $correctionId
                 ), ARRAY_A);
@@ -717,9 +817,11 @@ class InventoryHistory
                 $parents = [];
                 foreach ($preview['moves'] as $index=>$move) {
                     $product = wc_get_product($move['product_id']);
+                    $touched[] = $move['parent_id'];
+                    $touched[] = $move['product_id'];
                     if (!$product instanceof \WC_Product_Variation ||
                         (int)$product->get_parent_id() !== $move['parent_id'] ||
-                        !$product->get_manage_stock('edit') ||
+                        !$product->get_manage_stock('edit') || $product->get_backorders('edit') !== 'no' ||
                         (string)$product->get_stock_quantity('edit') !== (string)$move['before']) {
                         throw new \DomainException('Variantlageret er ændret.');
                     }
@@ -753,7 +855,8 @@ class InventoryHistory
                     \WC_Product_Variable::sync($parentId);
                     wc_delete_product_transients($parentId);
                 }
-                wp_cache_flush();
+                if ($gameId === null) wp_cache_flush();
+                else ConditionRuntime::invalidateProducts($touched);
                 foreach ($preview['moves'] as $move) {
                     $fresh = wc_get_product($move['product_id']);
                     if (!$fresh || (string)$fresh->get_stock_quantity('edit') !== (string)$move['after']) {
@@ -775,7 +878,8 @@ class InventoryHistory
                 return $reversalId;
             });
         } catch (\Throwable $e) {
-            wp_cache_flush();
+            if ($gameId === null) wp_cache_flush();
+            else ConditionRuntime::invalidateProducts($touched);
             throw $e;
         }
     }
@@ -817,12 +921,7 @@ class InventoryHistory
         global $wpdb;
         if (!$changes || count($changes) > 100) throw new \InvalidArgumentException('Vælg mellem 1 og 100 lagerændringer.');
         $touched = [];
-        $tables = $this->writeTables();
-        if ($gameId !== null) {
-            // Parent save hooks can update these derived set summaries.
-            $tables[] = $wpdb->prefix . 'nps_set_status';
-            $tables[] = $wpdb->prefix . 'nps_set_card_presence';
-        }
+        $tables = $this->conditionWriteTables($gameId);
         try {
             return InventoryWriteScope::run($tables, function () use ($wpdb,$changes,$afterFirstWrite,$gameId,&$touched): int {
                 $lines = [];
@@ -861,7 +960,10 @@ class InventoryHistory
                         ($variationId === null && ($before !== 0 || !$stockChanged || ($hasPrice && $priceBefore !== '')))) {
                         throw new \InvalidArgumentException('Ugyldig standlagerændring.');
                     }
-                    if ($gameId !== null) ConditionRuntime::assertCanEdit($gameId,$parentId,$variationId);
+                    if ($gameId !== null) {
+                        ConditionRuntime::assertCanEdit($gameId,$parentId,$variationId);
+                        if ($stockChanged) StockReservations::assertNone([$parentId,$variationId ?? 0]);
+                    }
                     $key = $parentId . ':' . $condition;
                     if (isset($seen[$key])) throw new \InvalidArgumentException('Standlagerændringen er gentaget.');
                     $seen[$key] = true;

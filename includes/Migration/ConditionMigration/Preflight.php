@@ -6,6 +6,7 @@ use NPS\Core\ConditionProducts;
 use NPS\Core\Meta;
 use NPS\Core\LegacyStockReference;
 use NPS\Core\Registry;
+use NPS\Core\StockReservations;
 
 if (!defined('ABSPATH')) exit;
 
@@ -59,7 +60,7 @@ final class Preflight
         $children = array_fill_keys(array_map('intval', $children), true);
 
         $orderReferences = OrderReferences::forProducts($ids);
-        $reserved = ReservedStock::forProducts($ids);
+        $reserved = StockReservations::forProducts($ids);
         $rows = [];
         foreach ($ids as $id) {
             try {

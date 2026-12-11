@@ -102,6 +102,84 @@ $lineTitle = static function (array $line): string {
         </form>
     </div>
 
+    <?php if ($conditionError !== ''): ?>
+        <div class="notice notice-error"><p><?php echo esc_html($conditionError); ?></p></div>
+    <?php endif; ?>
+    <?php if ($conditionPlan !== null): ?>
+        <div class="<?php echo esc_attr($cssPrefix); ?>-card">
+            <h2><?php echo esc_html($conditionTarget === 'reverse' ? 'Fortryd standændring #' . $conditionTx : 'Standændring af #' . $conditionTx . ' til ' . strtoupper($conditionTarget)); ?></h2>
+            <p>Forhåndsvisning – ingen ændringer er gemt. Pris og samlet lager ændres ikke.</p>
+            <?php if (!empty($conditionPlan['conflicts'])): ?>
+                <div class="notice notice-error inline"><p><strong>Standændringen kan ikke udføres.</strong></p>
+                    <?php
+                    $issues = [
+                        'NON_NM_HISTORY_LINE'=>'Historiklinjen er ikke NM.',
+                        'INVALID_HISTORY_IDENTITY'=>'Historiklinjen har en ugyldig identitet.',
+                        'UNSUPPORTED_HISTORY_LINE'=>'Historiklinjen kan ikke omklassificeres.',
+                        'INCONSISTENT_HISTORY_LINES'=>'Historiklinjerne er ikke sammenhængende.',
+                        'INSUFFICIENT_NM_STOCK'=>'Der er ikke nok NM-kort tilbage.',
+                        'REFERENCE_ERROR'=>'Variantreferencen kunne ikke læses.',
+                        'NO_POSITIVE_STOCK_LINES'=>'Ingen positive lagerregistreringer.',
+                    ];
+                    foreach ($conditionPlan['conflicts'] as $conflict):
+                    ?>
+                        <p><?php echo esc_html(($issues[$conflict['issue']] ?? (string)$conflict['issue']) .
+                            (isset($conflict['product_id']) ? ' Vare #' . (int)$conflict['product_id'] . '.' : '') .
+                            (isset($conflict['message']) ? ' ' . $conflict['message'] : '') .
+                            (isset($conflict['required'],$conflict['available']) ? ' Kræver ' . (int)$conflict['required'] . ', har ' . (int)$conflict['available'] . '.' : '')); ?></p>
+                    <?php endforeach; ?>
+                </div>
+            <?php endif; ?>
+            <?php if (!empty($conditionPlan['moves'])): ?>
+                <table class="widefat striped">
+                    <?php if ($conditionTarget === 'reverse'): ?>
+                        <thead><tr><th>Kort</th><th>Finish</th><th>Stand</th><th>Før</th><th>Efter</th></tr></thead>
+                        <tbody>
+                        <?php foreach ($conditionPlan['moves'] as $move): ?>
+                            <tr><td><?php echo esc_html($lineTitle($move)); ?></td><td><?php echo esc_html($finishLabel($move['finish'])); ?></td>
+                                <td><?php echo esc_html(strtoupper($move['condition'])); ?></td>
+                                <td><?php echo (int)$move['before']; ?></td><td><?php echo (int)$move['after']; ?></td></tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                    <?php else: ?>
+                        <thead><tr><th>Kort</th><th>Finish</th><th>Antal</th><th>NM før → efter</th><th><?php echo esc_html(strtoupper($conditionTarget)); ?> før → efter</th></tr></thead>
+                        <tbody>
+                        <?php foreach ($conditionPlan['moves'] as $move): ?>
+                            <tr><td><?php echo esc_html($move['card_id'] . ' (' . $move['language'] . ')'); ?></td>
+                                <td><?php echo esc_html($finishLabel($move['finish'])); ?></td><td><?php echo (int)$move['quantity']; ?></td>
+                                <td><?php echo esc_html($move['source_before'] . ' → ' . $move['source_after']); ?></td>
+                                <td><?php echo esc_html($move['target_before'] . ' → ' . $move['target_after'] . ($move['target_id'] === null ? ' (ny variant)' : '')); ?></td></tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                    <?php endif; ?>
+                </table>
+            <?php endif; ?>
+            <?php if ($conditionTarget !== 'reverse'): ?>
+                <p><strong><?php echo (int)$conditionPlan['quantity']; ?> kort flyttes i alt.</strong></p>
+            <?php endif; ?>
+            <?php if ($conditionTarget === 'reverse' || !empty($conditionPlan['eligible'])): ?>
+                <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
+                    <input type="hidden" name="action" value="<?php echo esc_attr($conditionAction); ?>">
+                    <input type="hidden" name="transactionId" value="<?php echo (int)$conditionTx; ?>">
+                    <input type="hidden" name="target" value="<?php echo esc_attr($conditionTarget); ?>">
+                    <input type="hidden" name="fingerprint" value="<?php echo esc_attr($conditionFingerprint); ?>">
+                    <input type="hidden" name="setId" value="<?php echo esc_attr($set_id); ?>">
+                    <input type="hidden" name="paged" value="<?php echo (int)$paged; ?>">
+                    <input type="hidden" name="perPage" value="<?php echo (int)$per_page; ?>">
+                    <?php wp_nonce_field($conditionNonce); ?>
+                    <?php if (!empty($conditionPlan['requires_confirmation'])): ?>
+                        <div class="notice notice-warning inline">
+                            <p>Senere lagerbevægelser eller ændret lager er observeret på <?php echo count($conditionPlan['warnings']); ?> varer. Systemet kan ikke afgøre, hvilke fysiske kort der er tilbage.</p>
+                            <p><label><input type="checkbox" name="confirmLater" value="1" required> Jeg har kontrolleret, at de registrerede kort stadig er på lager og har den valgte stand.</label></p>
+                        </div>
+                    <?php endif; ?>
+                    <p><button class="button button-primary" type="submit"><?php echo esc_html($conditionTarget === 'reverse' ? 'Bekræft fortrydelse' : 'Bekræft standændring'); ?></button></p>
+                </form>
+            <?php endif; ?>
+            <p><a class="button" href="<?php echo esc_url(add_query_arg($currentUrlArgs + ['paged'=>$paged],$baseUrl)); ?>">Tilbage uden ændringer</a></p>
+        </div>
+    <?php endif; ?>
+
     <div class="<?php echo esc_attr($cssPrefix); ?>-card">
         <div class="<?php echo esc_attr($cssPrefix); ?>-history-page__summary">
             <strong><?php echo esc_html((string)$total); ?></strong> transaktioner
@@ -148,6 +226,9 @@ $lineTitle = static function (array $line): string {
                                     <span class="<?php echo esc_attr($cssPrefix); ?>-status <?php echo esc_attr($cssPrefix); ?>-status--muted">Fortrydelse</span>
                                 <?php elseif ($isConditionChange): ?>
                                     <span class="<?php echo esc_attr($cssPrefix); ?>-status">Standændring</span>
+                                    <?php if ($conditionEnabled): ?>
+                                        <a class="button button-secondary" href="<?php echo esc_url(add_query_arg($currentUrlArgs + ['paged'=>$paged,'conditionTx'=>$txId,'conditionTarget'=>'reverse'],$baseUrl)); ?>">Fortryd standændring</a>
+                                    <?php endif; ?>
                                 <?php elseif ($conditionChangeId): ?>
                                     <span class="<?php echo esc_attr($cssPrefix); ?>-status">Omklassificeret (#<?php echo (int)$conditionChangeId; ?>)</span>
                                 <?php else: ?>
@@ -161,6 +242,25 @@ $lineTitle = static function (array $line): string {
                                         <?php wp_nonce_field($noncePrefix . $txId); ?>
                                         <button type="submit" class="button button-secondary">Rollback</button>
                                     </form>
+                                    <?php if ($conditionEnabled && ($tx['type'] ?? '') === 'normal'): ?>
+                                        <form method="get" action="<?php echo esc_url(admin_url('edit.php')); ?>">
+                                            <?php foreach ($baseArgs as $arg=>$value): if (!is_scalar($value)) continue; ?>
+                                                <input type="hidden" name="<?php echo esc_attr((string)$arg); ?>" value="<?php echo esc_attr((string)$value); ?>">
+                                            <?php endforeach; ?>
+                                            <input type="hidden" name="conditionTx" value="<?php echo (int)$txId; ?>">
+                                            <input type="hidden" name="setId" value="<?php echo esc_attr($set_id); ?>">
+                                            <input type="hidden" name="paged" value="<?php echo (int)$paged; ?>">
+                                            <input type="hidden" name="perPage" value="<?php echo (int)$per_page; ?>">
+                                            <label class="screen-reader-text" for="nps-condition-<?php echo (int)$txId; ?>">Ny stand</label>
+                                            <select id="nps-condition-<?php echo (int)$txId; ?>" name="conditionTarget" required>
+                                                <option value="">Vælg ny stand</option>
+                                                <?php foreach (\NPS\Core\Condition::labels() as $slug=>$label): if ($slug === 'nm') continue; ?>
+                                                    <option value="<?php echo esc_attr($slug); ?>"><?php echo esc_html(strtoupper($slug) . ' – ' . $label); ?></option>
+                                                <?php endforeach; ?>
+                                            </select>
+                                            <button type="submit" class="button button-secondary">Vis standændring</button>
+                                        </form>
+                                    <?php endif; ?>
                                 <?php endif; ?>
                             </div>
                         </div>
