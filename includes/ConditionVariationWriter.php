@@ -15,6 +15,41 @@ final class ConditionVariationWriter
     private function __construct() {}
 
     /**
+     * A new non-NM variant uses the existing NM SKU as its base.
+     * NM always retains the original SKU. Never copy a price or change an
+     * existing SKU. The caller serializes the parent and validates identity.
+     */
+    public static function newConditionSku(int $parentId, string $condition): string
+    {
+        $slug = Condition::normalize($condition);
+        if ($slug === null || $slug === Condition::DEFAULT) {
+            throw new \InvalidArgumentException('Vælg en anden stand end NM.');
+        }
+        $nm = ConditionProducts::stockProduct($parentId, Condition::DEFAULT);
+        if (!$nm instanceof \WC_Product_Variation || !$nm->get_manage_stock('edit')) {
+            throw new \DomainException('Varen mangler en gyldig NM-variant.');
+        }
+        $base = trim((string)$nm->get_sku('edit'));
+        if ($base === '' || $base !== $nm->get_sku('edit')) {
+            throw new \DomainException('NM-varianten mangler et gyldigt varenummer.');
+        }
+        $sku = $base . '-' . strtoupper($slug);
+        if (wc_get_product_id_by_sku($sku)) {
+            throw new \DomainException('Standvariantens varenummer er allerede i brug.');
+        }
+        return $sku;
+    }
+
+    /** Create only an absent non-NM variant, using the common SKU rule. */
+    public static function createCondition(int $parentId, string $condition): \WC_Product_Variation
+    {
+        if (ConditionProducts::stockProduct($parentId, $condition) !== null) {
+            throw new \DomainException('Standvarianten findes allerede.');
+        }
+        return self::ensure($parentId, $condition, self::newConditionSku($parentId, $condition));
+    }
+
+    /**
      * Create at most one variant for a condition, or return an existing match.
      * SKU is supplied by the caller; never silently alter an existing SKU.
      * No inventory transfer or price copying occurs here.

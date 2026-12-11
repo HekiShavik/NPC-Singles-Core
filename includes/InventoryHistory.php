@@ -461,11 +461,8 @@ class InventoryHistory
                     throw new \DomainException('Variantlageret er ændret.');
                 }
                 if (!$destination) {
-                    // Experimental SKU convention: retain the original NM SKU
-                    // and append the new condition. Existing target SKU stays.
-                    $destination = ConditionVariationWriter::ensure(
-                        $parentId, $preview['target_condition'],
-                        $source->get_sku('edit') . '-' . strtoupper($preview['target_condition'])
+                    $destination = ConditionVariationWriter::createCondition(
+                        $parentId, $preview['target_condition']
                     );
                 }
                 if (!$destination instanceof \WC_Product_Variation ||
@@ -754,7 +751,9 @@ class InventoryHistory
     /**
      * Record a batch of stock changes on existing condition variants.
      * Each request explicitly identifies its parent, stand, variant and
-     * expected stock. Uses ordinary normal transactions and the same
+     * expected stock. A null variant ID explicitly expects an absent
+     * non-NM stand and permits creation when the starting quantity is zero.
+     * Uses ordinary normal transactions and the same
      * same-set append grouping. The historical parent-ID format is simply
      * an implicit NM reference, not a separate history type.
      *
@@ -774,34 +773,52 @@ class InventoryHistory
         try {
             $lines = [];
             $seen = [];
+            $plannedSkus = [];
             $parents = [];
             $group = null;
             foreach ($changes as $change) {
                 if (!is_array($change)) throw new \InvalidArgumentException('Ugyldig lagerændring.');
                 $parentId = $change['parent_id'] ?? null;
-                $variationId = $change['variation_id'] ?? null;
+                if (!array_key_exists('variation_id', $change)) {
+                    throw new \InvalidArgumentException('Variant-ID eller eksplicit null er påkrævet.');
+                }
+                $variationId = $change['variation_id'];
                 $condition = $change['condition'] ?? null;
                 $before = $change['before'] ?? null;
                 $after = $change['after'] ?? null;
-                if (!is_int($parentId) || $parentId <= 0 || !is_int($variationId) || $variationId <= 0 ||
-                    $parentId === $variationId || isset($seen[$variationId]) ||
+                if (!is_int($parentId) || $parentId <= 0 ||
+                    ($variationId !== null && (!is_int($variationId) || $variationId <= 0 || $parentId === $variationId)) ||
                     !is_string($condition) || Condition::normalize($condition) !== $condition ||
                     !is_int($before) || !is_int($after) || $before < 0 || $after < 0 ||
-                    $before > 2147483647 || $after > 2147483647 || $before === $after) {
-                    throw new \InvalidArgumentException('Ugyldig eller gentaget standlagerændring.');
+                    $before > 2147483647 || $after > 2147483647 || $before === $after ||
+                    ($variationId === null && ($condition === Condition::DEFAULT || $before !== 0))) {
+                    throw new \InvalidArgumentException('Ugyldig standlagerændring.');
                 }
-                $seen[$variationId] = true;
+                $key = $parentId . ':' . $condition;
+                if (isset($seen[$key])) throw new \InvalidArgumentException('Standlagerændringen er gentaget.');
+                $seen[$key] = true;
                 $parent = ConditionProducts::parent($parentId);
                 if (!$parent->is_type('variable') || (int)$parent->get_id() !== $parentId) {
                     throw new \DomainException('Der kræves et variabelt hovedprodukt.');
                 }
                 $view = ConditionStockView::forProduct($parent);
                 $entry = $view['conditions'][$condition] ?? null;
-                if ($view['condition_error'] || !$entry || $entry['post_id'] !== $variationId || $entry['stock'] !== $before) {
+                if ($view['condition_error'] ||
+                    ($variationId === null ? $entry !== null :
+                        (!$entry || $entry['post_id'] !== $variationId || $entry['stock'] !== $before))) {
                     throw new \DomainException('Standvariant eller forventet lager er ændret.');
                 }
                 $variant = ConditionProducts::stockProduct($parentId, $condition);
-                if (!$variant instanceof \WC_Product_Variation || !$variant->get_manage_stock('edit')
+                $newSku = null;
+                if ($variationId === null) {
+                    if ($variant !== null) throw new \DomainException('Standvarianten findes allerede.');
+                    $newSku = ConditionVariationWriter::newConditionSku($parentId, $condition);
+                    $skuKey = strtolower($newSku);
+                    if (isset($plannedSkus[$skuKey])) {
+                        throw new \DomainException('To nye standvarianter ville få samme varenummer.');
+                    }
+                    $plannedSkus[$skuKey] = true;
+                } elseif (!$variant instanceof \WC_Product_Variation || !$variant->get_manage_stock('edit')
                     || $variant->get_backorders('edit') !== 'no') {
                     throw new \DomainException('Standvarianten har en lageropsætning, som ikke understøttes.');
                 }
@@ -819,7 +836,7 @@ class InventoryHistory
                 $scope = [$snap['set_id'], $snap['lang']];
                 if ($group === null) $group = $scope;
                 if ($scope !== $group) throw new \DomainException('En lagertransaktion skal tilhøre samme sæt og sprog.');
-                $lines[] = ['product'=>$variant,'snapshot'=>$snap,'condition'=>$condition,'before'=>$before,'after'=>$after];
+                $lines[] = ['product'=>$variant,'new_sku'=>$newSku,'snapshot'=>$snap,'condition'=>$condition,'before'=>$before,'after'=>$after];
                 $parents[$parentId] = true;
             }
 
@@ -834,6 +851,7 @@ class InventoryHistory
             // Check the existing per-variant sequence before appending.
             // A gap must not be hidden by normal history compaction.
             foreach ($lines as $line) {
+                if ($line['product'] === null) continue;
                 $id = (int)$line['product']->get_id();
                 $previous = $this->findMergeableLines($txId,$id,'','','');
                 if ($wpdb->last_error) throw new \RuntimeException('Lagerhistorikken kunne ikke læses.');
@@ -854,6 +872,16 @@ class InventoryHistory
             foreach ($lines as $index=>$line) {
                 $variant = $line['product'];
                 $snap = $line['snapshot'];
+                if ($variant === null) {
+                    $variant = ConditionVariationWriter::createCondition($snap['product_id'], $line['condition']);
+                    if ($variant->get_sku('edit') !== $line['new_sku']) {
+                        throw new \DomainException('Standvariantens varenummer er ændret.');
+                    }
+                    $lines[$index]['product'] = $variant;
+                }
+                if ((string)$variant->get_stock_quantity('edit') !== (string)$line['before']) {
+                    throw new \DomainException('Standlageret er ændret siden planen.');
+                }
                 $variant->set_stock_quantity($line['after']);
                 $variant->set_stock_status($line['after'] > 0 ? 'instock' : 'outofstock');
                 if ((int)$variant->save() <= 0 || $wpdb->last_error) {
