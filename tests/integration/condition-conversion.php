@@ -66,6 +66,57 @@ function plan(int $id): array
 }
 
 verify(ConditionAttribute::provision()['ready'], true, 'registered condition terms');
+
+// Real database lock contention, not just a PHP mutex. A second connection
+// owns the shared lock and must prevent the callback from executing.
+global $wpdb;
+$other = new wpdb(DB_USER,DB_PASSWORD,DB_NAME,DB_HOST);
+$lockName = \NPS\Core\InventoryWriteScope::lockName();
+verify((string)$other->get_var($other->prepare('SELECT GET_LOCK(%s,0)',$lockName)),'1','other connection owns lock');
+$entered = false;
+try {
+    \NPS\Core\InventoryWriteScope::run([],static function() use (&$entered) { $entered = true; },0);
+    throw new LogicException('Expected lock contention');
+} catch (RuntimeException $e) {
+    verify($entered,false,'contended scope never invokes writer');
+}
+verify((string)$other->get_var($other->prepare('SELECT RELEASE_LOCK(%s)',$lockName)),'1','other lock released');
+$nested = false;
+\NPS\Core\InventoryWriteScope::run([],static function() use (&$nested): void {
+    try {
+        \NPS\Core\InventoryWriteScope::run([],static function() use (&$nested) { $nested = true; });
+        throw new RuntimeException('Expected nested scope rejection');
+    } catch (LogicException $e) {}
+});
+verify($nested,false,'nested scope cannot start transaction');
+verify((string)$other->get_var($other->prepare('SELECT GET_LOCK(%s,0)',$lockName)),'1','scope releases on commit');
+$other->get_var($other->prepare('SELECT RELEASE_LOCK(%s)',$lockName));
+$badTable = $wpdb->prefix . 'nps_non_transactional_fixture';
+$wpdb->query("CREATE TABLE {$badTable} (id INT) ENGINE=MyISAM");
+try {
+    \NPS\Core\InventoryWriteScope::run([$badTable],static function() use (&$entered) { $entered = true; });
+    throw new LogicException('Expected nontransactional table rejection');
+} catch (DomainException $e) {
+    verify($entered,false,'nontransactional table blocks writer');
+}
+$wpdb->query("DROP TABLE {$badTable}");
+verify((string)$other->get_var($other->prepare('SELECT GET_LOCK(%s,0)',$lockName)),'1','scope releases on table failure');
+$other->get_var($other->prepare('SELECT RELEASE_LOCK(%s)',$lockName));
+try {
+    \NPS\Core\InventoryWriteScope::run([],static function(): void {
+        update_option('nps_scope_fault_fixture','written');
+        throw new RuntimeException('scope fixture failure');
+    });
+    throw new LogicException('Expected scope fault');
+} catch (RuntimeException $e) {
+    verify($e->getMessage(),'scope fixture failure','scope fault propagated');
+}
+wp_cache_flush();
+verify(get_option('nps_scope_fault_fixture',false),false,'scope rolls back database write');
+verify((string)$other->get_var($other->prepare('SELECT GET_LOCK(%s,0)',$lockName)),'1','scope releases on rollback');
+$other->get_var($other->prepare('SELECT RELEASE_LOCK(%s)',$lockName));
+$other->close();
+
 $id = fixture('FIX-1', 8, 'publish', '25', true);
 $before = wc_get_product($id);
 $oldSlug = $before->get_slug();
