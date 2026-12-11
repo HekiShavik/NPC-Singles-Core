@@ -120,7 +120,6 @@ $lineTitle = static function (array $line): string {
                     $rolledBack = trim((string)($tx['rolled_back_at'] ?? '')) !== '';
                     $isConditionChange = (string)($tx['type'] ?? '') === 'condition_change';
                     $isConditionReversal = (string)($tx['type'] ?? '') === 'condition_reversal';
-                    $isConditionInventory = (string)($tx['type'] ?? '') === 'condition_inventory';
                     $conditionChangeId = (int)($tx['condition_change_id'] ?? 0);
                     $owner = (string)($tx['owner_display_name'] ?: ($tx['owner_user_login'] ?? 'Ukendt'));
                     $lines = (array)($tx['lines'] ?? []);
@@ -149,8 +148,6 @@ $lineTitle = static function (array $line): string {
                                     <span class="<?php echo esc_attr($cssPrefix); ?>-status <?php echo esc_attr($cssPrefix); ?>-status--muted">Fortrydelse</span>
                                 <?php elseif ($isConditionChange): ?>
                                     <span class="<?php echo esc_attr($cssPrefix); ?>-status">Standændring</span>
-                                <?php elseif ($isConditionInventory): ?>
-                                    <span class="<?php echo esc_attr($cssPrefix); ?>-status">Standlager</span>
                                 <?php elseif ($conditionChangeId): ?>
                                     <span class="<?php echo esc_attr($cssPrefix); ?>-status">Omklassificeret (#<?php echo (int)$conditionChangeId; ?>)</span>
                                 <?php else: ?>

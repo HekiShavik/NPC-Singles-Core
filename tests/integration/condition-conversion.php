@@ -328,7 +328,7 @@ verify(wc_get_product($nmId)->get_stock_quantity(),9,'registered NM stock');
 verify(wc_get_product($lp->get_id())->get_stock_quantity(),5,'registered LP stock');
 verify((int)$wpdb->get_var("SELECT COUNT(*) FROM {$txTable}"),$countBefore+1,'separate batch transaction');
 $listed = array_values(array_filter($history->listTransactions('',100,0,0),static fn($r)=>$r['id']===$inventoryId))[0];
-verify($listed['type'],'condition_inventory','separate variant inventory type');
+verify($listed['type'],'normal','one normal inventory type');
 verify($listed['delta_total'],5,'batch net quantity');
 verify(array_column($listed['lines'],'condition'),['nm','lp'],'distinct stored conditions');
 verify(array_column($listed['lines'],'product_id'),[$nmId,$lp->get_id()],'explicit variation IDs');
@@ -339,6 +339,30 @@ try {
     throw new LogicException('Expected stale quantity rejection');
 } catch (DomainException $e) {}
 verify(wc_get_product($nmId)->get_stock_quantity(),9,'stale batch cannot add twice');
+$more = [['parent_id'=>$historyId,'variation_id'=>$lp->get_id(),'condition'=>'lp','before'=>5,'after'=>6]];
+verify($history->applyConditionInventoryForTest($more),$inventoryId,'same-set and language normal transaction reused');
+$allHistory = $history->listTransactions('',100,0,0);
+$listed = array_values(array_filter($allHistory,static fn($r)=>$r['id']===$inventoryId))[0];
+verify(count($listed['lines']),2,'normal compaction merges only same stock reference');
+verify(array_column($listed['lines'],'condition'),['nm','lp'],'compaction preserves stand');
+verify(array_column($listed['lines'],'qty_after'),[9,6],'compaction retains final quantities');
+$legacyListed = array_values(array_filter($allHistory,static fn($r)=>$r['id']===$txId))[0];
+verify($legacyListed['lines'][0]['condition'],'nm','historical transaction reads as NM');
+verify($legacyListed['lines'][0]['parent_id'],$historyId,'historical parent reference');
+verify($history->previewConditionReclassification($inventoryId,'LP')['eligible'],false,'mixed NM/LP transaction not silently reclassified');
+// Explicit NM history can use the exact same reclassification preview.
+$explicitId = fixture('FIX-EXPLICIT',1,'publish','10');
+update_post_meta($explicitId,'_nps_set_id','explicit-set');
+$explicitNm = TestConverter::convert($explicitId,plan($explicitId)['fingerprint']);
+$explicitTx = $history->applyConditionInventoryForTest([
+    ['parent_id'=>$explicitId,'variation_id'=>$explicitNm,'condition'=>'nm','before'=>1,'after'=>4],
+]);
+$explicitPreview = $history->previewConditionReclassification($explicitTx,'LP');
+verify($explicitPreview['eligible'],true,'explicit NM history reclassification');
+verify($explicitPreview['quantity'],3,'explicit NM historical delta');
+verify($explicitPreview['moves'][0]['parent_id'],$explicitId,'explicit NM parent identity');
+verify(\NPS\Core\HistoryStockReference::resolve(['product_id'=>$explicitNm,'meta_json'=>json_encode(['condition'=>'nm','parent_id'=>$explicitId])])->get_id(),$explicitNm,'common reference resolves explicit stock');
+
 verify($wpdb->get_results($wpdb->prepare("SELECT * FROM {$lineTable} WHERE transaction_id=%d ORDER BY id",$txId),ARRAY_A),$originalLines,'legacy lines unchanged by new registration');
 $parentWithStock = wc_get_product($historyId);
 $parentWithStock->set_manage_stock(true);

@@ -359,7 +359,8 @@ class InventoryHistory
 
         return ConditionReclassificationPlan::build($tx, $lines, $target,
             function (array $line, string $slug) use ($wpdb, $tx, $transactionId): array {
-                $id = (int)$line['product_id'];
+                $identity = HistoryStockReference::identity($line);
+                $id = $identity['parent_id'];
                 $parent = ConditionProducts::parent($id);
                 if (!$parent->is_type('variable') || (int)$parent->get_id() !== $id) {
                     throw new \DomainException('Produktet er ikke migreret til standvarianter.');
@@ -387,7 +388,7 @@ class InventoryHistory
                         throw new \DomainException('Produktet matcher ikke transaktionens kortidentitet.');
                     }
                 }
-                $source = LegacyStockReference::resolve($id);
+                $source = HistoryStockReference::resolve($line);
                 $destination = ConditionProducts::stockProduct($id, $slug);
                 if (!$source instanceof \WC_Product_Variation ||
                     ($destination !== null && (!$destination instanceof \WC_Product_Variation || !$destination->get_manage_stock('edit')))) {
@@ -472,9 +473,9 @@ class InventoryHistory
 
             foreach ($preview['moves'] as $index => $move) {
                 $parentId = $move['parent_id'];
-                $source = LegacyStockReference::resolve($parentId);
+                $source = ConditionProducts::stockProduct($parentId, Condition::DEFAULT);
                 $destination = ConditionProducts::stockProduct($parentId, $preview['target_condition']);
-                if ((int)$source->get_id() !== $move['source_id'] ||
+                if (!$source instanceof \WC_Product_Variation || (int)$source->get_id() !== $move['source_id'] ||
                     (int)$source->get_stock_quantity('edit') !== $move['source_before'] ||
                     ($destination ? (int)$destination->get_id() : null) !== $move['target_id'] ||
                     ($destination ? (int)$destination->get_stock_quantity('edit') : 0) !== $move['target_before']) {
@@ -630,8 +631,8 @@ class InventoryHistory
 
             // Revalidate the actual variant references. Never select by SKU
             // or fall back to another condition if a product was replaced.
-            $nm = LegacyStockReference::resolve($parentId);
-            $target = ConditionProducts::stockProduct($parentId, $in['meta']['condition']);
+            $nm = HistoryStockReference::resolve($out['line']);
+            $target = HistoryStockReference::resolve($in['line']);
             if (!$nm instanceof \WC_Product_Variation || !$target instanceof \WC_Product_Variation
                 || (int)$nm->get_id() !== (int)$out['line']['product_id']
                 || (int)$target->get_id() !== (int)$in['line']['product_id']
@@ -774,8 +775,9 @@ class InventoryHistory
     /**
      * Record a batch of stock changes on existing condition variants.
      * Each request explicitly identifies its parent, stand, variant and
-     * expected stock. A new condition_inventory transaction is deliberately
-     * separate from legacy normal transactions, which may remain appendable.
+     * expected stock. Uses ordinary normal transactions and the same
+     * same-set append grouping. The historical parent-ID format is simply
+     * an implicit NM reference, not a separate history type.
      *
      * Prototype for the exclusive disposable integration DB only. A future
      * production coordinator must cover concurrent stock writers, reservations,
@@ -843,8 +845,33 @@ class InventoryHistory
             }
 
             $first = $lines[0]['snapshot'];
-            $txId = $this->createTransaction($first['set_id'], $first['set_name'], $first['lang'], 'condition_inventory');
+            $txId = $this->getOrCreateAppendableTransaction($first['set_id'], $first['set_name'], $first['lang']);
             if (!$txId) throw new \RuntimeException('Lagertransaktionen kunne ikke oprettes.');
+            $prior = $wpdb->get_row($wpdb->prepare(
+                "SELECT COUNT(*) AS line_count, COALESCE(SUM(delta_qty), 0) AS delta_total FROM {$this->linesTable} WHERE transaction_id = %d",
+                $txId
+            ), ARRAY_A);
+            if ($wpdb->last_error || !$prior) throw new \RuntimeException('Lagerhistorikken kunne ikke læses.');
+            // Check the existing per-variant sequence before appending.
+            // A gap must not be hidden by normal history compaction.
+            foreach ($lines as $line) {
+                $id = (int)$line['product']->get_id();
+                $previous = $this->findMergeableLines($txId,$id,'','','');
+                if ($wpdb->last_error) throw new \RuntimeException('Lagerhistorikken kunne ikke læses.');
+                $last = null;
+                foreach ($previous as $row) {
+                    $identity = HistoryStockReference::identity($row);
+                    if ($identity['parent_id'] !== $line['snapshot']['product_id'] ||
+                        $identity['condition'] !== $line['condition'] ||
+                        ($last !== null && (int)$row['qty_before'] !== $last)) {
+                        throw new \DomainException('Standlagerets historik er ikke sammenhængende.');
+                    }
+                    $last = (int)$row['qty_after'];
+                }
+                if ($last !== null && $last !== $line['before']) {
+                    throw new \DomainException('Standlagerets historik matcher ikke den nye ændring.');
+                }
+            }
             foreach ($lines as $index=>$line) {
                 $variant = $line['product'];
                 $snap = $line['snapshot'];
@@ -885,8 +912,13 @@ class InventoryHistory
                 $txId
             ), ARRAY_A);
             $net = array_sum(array_map(static fn(array $line): int => $line['after'] - $line['before'], $lines));
-            if ($wpdb->last_error || !$summary || (int)$summary['line_count'] !== count($lines) ||
-                (int)$summary['delta_total'] !== $net) throw new \RuntimeException('Verifikation af lagerhistorikken fejlede.');
+            if ($wpdb->last_error || !$summary ||
+                (int)$summary['line_count'] !== (int)$prior['line_count'] + count($lines) ||
+                (int)$summary['delta_total'] !== (int)$prior['delta_total'] + $net) {
+                throw new \RuntimeException('Verifikation af lagerhistorikken fejlede.');
+            }
+            $this->touchTransaction($txId);
+            if ($wpdb->last_error) throw new \RuntimeException('Lagertransaktionen kunne ikke opdateres.');
             if ($wpdb->query('COMMIT') === false) throw new \RuntimeException('Testtransaktionen kunne ikke committes.');
             return $txId;
         } catch (\Throwable $e) {
@@ -1255,6 +1287,30 @@ class InventoryHistory
             $firstId = (int)($first['id'] ?? 0);
             if ($firstId <= 0) continue;
 
+            $storedMeta = json_decode((string)($last['meta_json'] ?? ''), true);
+            $storedMeta = is_array($storedMeta) ? $storedMeta : [];
+            if (array_key_exists('condition', $storedMeta) || array_key_exists('parent_id', $storedMeta)) {
+                $identity = null;
+                $previousAfter = null;
+                $valid = true;
+                foreach ($groupLines as $row) {
+                    try {
+                        $currentIdentity = HistoryStockReference::identity($row);
+                        if (($identity !== null && $identity !== $currentIdentity) ||
+                            ($previousAfter !== null && (int)$row['qty_before'] !== $previousAfter)) {
+                            $valid = false;
+                            break;
+                        }
+                        $identity = $currentIdentity;
+                        $previousAfter = (int)$row['qty_after'];
+                    } catch (\DomainException $e) {
+                        $valid = false;
+                        break;
+                    }
+                }
+                if (!$valid) continue;
+            }
+
             $actions = array_map(static fn($row) => (string)($row['action'] ?? ''), $groupLines);
             $qtyBefore = max(0, (int)($first['qty_before'] ?? 0));
             $qtyAfter = max(0, (int)($last['qty_after'] ?? 0));
@@ -1271,10 +1327,9 @@ class InventoryHistory
                 $this->deleteLinesByIds($deleteIds);
             }
 
-            $meta = [
-                'compacted' => true,
-                'compacted_line_ids' => $lineIds,
-            ];
+            $meta = $storedMeta;
+            $meta['compacted'] = true;
+            $meta['compacted_line_ids'] = $lineIds;
 
             $wpdb->update(
                 $this->linesTable,
@@ -1327,6 +1382,7 @@ class InventoryHistory
             $wpdb->prepare(
                 "SELECT * FROM {$this->linesTable}
                  WHERE transaction_id = %d
+                   AND product_id = 0
                    AND card_id = %s
                    AND finish = %s
                    AND lang = %s
@@ -1413,7 +1469,7 @@ class InventoryHistory
 
         $last = $wpdb->get_row(
             $wpdb->prepare(
-                "SELECT id, set_id
+                "SELECT id, set_id, lang
                  FROM {$this->transactionsTable}
                  WHERE owner_user_id = %d
                    AND type = 'normal'
@@ -1427,6 +1483,7 @@ class InventoryHistory
         );
 
         if ($last && (string)($last['set_id'] ?? '') === $setId
+            && strtoupper((string)($last['lang'] ?? '')) === strtoupper($lang)
             && !$this->conditionChangeId((int)$last['id'])) {
             return (int)$last['id'];
         }
@@ -1612,14 +1669,16 @@ class InventoryHistory
 
     private function formatLineForOutput(array $line): array
     {
-        // Use the condition recorded at the time, never the current product
-        // or an inferred label for historical rows that predate stand support.
-        $meta = json_decode((string)($line['meta_json'] ?? ''), true);
-        $condition = is_array($meta) && is_string($meta['condition'] ?? null)
-            ? Condition::normalize($meta['condition']) : null;
+        // Missing historical condition means NM by definition; explicit
+        // invalid metadata remains an error rather than silently becoming NM.
+        try {
+            $identity = HistoryStockReference::identity($line);
+        } catch (\DomainException $e) {
+            $identity = ['condition'=>null,'parent_id'=>0];
+        }
         return [
-            'condition' => $condition,
-            'parent_id' => is_array($meta) ? (int)($meta['parent_id'] ?? 0) : 0,
+            'condition' => $identity['condition'],
+            'parent_id' => $identity['parent_id'],
             'id' => (int)($line['id'] ?? 0),
             'product_id' => (int)($line['product_id'] ?? 0),
             'card_id' => (string)($line['card_id'] ?? ''),

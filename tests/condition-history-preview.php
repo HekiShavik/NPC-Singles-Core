@@ -1,6 +1,7 @@
 <?php
 define('ABSPATH', __DIR__ . '/');
 require __DIR__ . '/../includes/Condition.php';
+require __DIR__ . '/../includes/HistoryStockReference.php';
 require __DIR__ . '/../includes/ConditionReclassificationPlan.php';
 
 use NPS\Core\ConditionReclassificationPlan as Plan;
@@ -59,4 +60,10 @@ fails(fn()=>Plan::build($tx,[$line],'invalid',$resolve),InvalidArgumentException
 fails(fn()=>Plan::build($tx,[$line],'lp',$resolve,true),DomainException::class);
 fails(fn()=>Plan::build(array_replace($tx,['rolled_back_at'=>'now']),[$line],'lp',$resolve),DomainException::class);
 fails(fn()=>Plan::build(array_replace($tx,['type'=>'rollback']),[$line],'lp',$resolve),DomainException::class);
+$explicit = array_replace($line, ['product_id'=>101,'meta_json'=>'{"parent_id":100,"condition":"nm"}']);
+same(Plan::build($tx,[$explicit],'lp',$later)['moves'][0]['parent_id'],100,'explicit NM uses parent identity');
+same(Plan::build($tx,[$explicit],'lp',$later)['eligible'],true,'explicit NM uses same planner');
+same(Plan::build($tx,[array_replace($explicit,['meta_json'=>'{"parent_id":100,"condition":"lp"}'])],'lp',$later)['eligible'],false,'non-NM lines are not silently moved');
+same(Plan::build($tx,[$line,array_replace($explicit,['id'=>2])],'lp',$later)['eligible'],false,'same stock reference cannot be counted twice');
+same(\NPS\Core\HistoryStockReference::identity($line)['condition'],'nm','historical default NM');
 echo "Condition history preview tests passed.\n";
