@@ -105,6 +105,8 @@ final class AdminRouter
                 'ajaxUrl' => admin_url('admin-ajax.php'),
                 'nonce' => wp_create_nonce($nonceAction),
                 'historyUrl' => AdminHub::historyUrl($this->gameId()),
+                'conditionWritesEnabled' => \NPS\Core\ConditionRuntime::enabled(),
+                'conditionUpdateAction' => 'nps_condition_update_' . $this->gameId(),
             ]);
             $this->enqueueStockAutocreate($nonceAction, $globalName);
             return;
