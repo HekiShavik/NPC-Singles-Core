@@ -105,3 +105,10 @@ Next stages: isolate explicitly triggered migration in a removable module; updat
 - New variant SKU convention in this experiment: original NM SKU plus uppercase condition suffix; existing SKU and price remain unchanged. New variations remain unpriced pending pricing work.
 - Real WooCommerce integration exercises existing/new targets, injected rollback, repeated execution rejection, sealed history and later same-set registration. No production action, no reversal implementation yet. SQL rollback and cache flushing are disposable-test-only; concurrency across existing writers and durable recovery remain unresolved.
 - The production history writer must replace the experimental method; unlike the temporary catalog migration module, permanent history semantics must remain.
+
+## 0.9.0-alpha.10 — experimental correction reversal
+
+- Permanent read-only reversal preview validates paired, stock-neutral correction lines, original references, variant IDs and exact recorded ending stock. Observed later history on affected parents/variants blocks automatic reversal; unrecorded stock changes cannot be inferred. Conservatively treats same-second history as ambiguous.
+- A guarded disposable-test writer records the inverse movement as a separate condition_reversal transaction, marks the correction reversed and retains all original and correction lines. Existing variations (including newly empty ones) remain; prices and SKUs are not changed. The original remains sealed after reversal and repeated reclassification remains blocked pending explicit repeat semantics.
+- Real integration tests cover stock mismatch, successful inverse, injected partial failure, preserved history, duplicate reversal rejection and later recorded movements.
+- No production execution path. The prototype assumes exclusive disposable database access; production coordination, checkout/reservations, variant-aware consumers, durable recovery and UI controls remain necessary.
