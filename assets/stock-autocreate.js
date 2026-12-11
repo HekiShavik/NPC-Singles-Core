@@ -44,9 +44,9 @@
     return row ? row.querySelector('input[data-field="stock"]') : null;
   }
 
-  function setFieldMessage(row, text, state) {
+  function setFieldMessage(row, text, state, field = 'stock') {
     if (!row) return;
-    const msg = row.querySelector('span[data-msg="stock"]');
+    const msg = row.querySelector('span[data-msg="' + field + '"]');
     if (!msg) return;
 
     msg.textContent = text || '';
@@ -130,6 +130,39 @@
     row.setAttribute('data-stock', value);
   }
 
+  // A new row's price is staged in its input, not persisted. Keep the
+  // post ID private until the staged price request settles, so ordinary
+  // price blur/Enter handlers cannot race this initial write.
+  async function persistInitialPrice(row, postId) {
+    const input = row.querySelector('input[data-field="price"]');
+    if (!input) return null;
+    const requested = String(input.value ?? '').trim();
+    if (requested === '') return null; // zero is a valid explicit price
+    try {
+      setFieldMessage(row, 'Gemmer…', 'saving', 'price');
+      const result = await post(NPS_STOCK_AUTOCREATE.setPriceAction, {postId, price:requested});
+      if (!result || !Object.prototype.hasOwnProperty.call(result, 'price') ||
+          result.price === null || result.price === '' || !Number.isFinite(Number(result.price))) {
+        throw new Error('Prisen kunne ikke bekræftes.');
+      }
+      const confirmed = String(result.price);
+      const unchanged = String(input.value ?? '').trim() === requested;
+      input.setAttribute('data-saved', confirmed);
+      row.setAttribute('data-price', confirmed);
+      if (unchanged) input.value = confirmed;
+      setFieldMessage(row, unchanged ? 'Gemt ✓' : '…', unchanged ? 'ok' : 'dirty', 'price');
+      return {input, newerEdit:!unchanged};
+    } catch (error) {
+      // Creation has already succeeded. Do not lose the ID, retry creation
+      // or present an unconfirmed price as saved. The normal price input
+      // remains editable and can be saved again by the user.
+      input.setAttribute('data-saved', '');
+      row.setAttribute('data-price', '');
+      setFieldMessage(row, (error?.message || 'Fejl') + ' – varen er oprettet; gem prisen igen.', 'err', 'price');
+      return null;
+    }
+  }
+
   async function deleteSessionProduct(row, input, postId) {
     setFieldMessage(row, 'Fjerner…', 'saving');
     await post(NPS_STOCK_AUTOCREATE.deleteAction, { postId });
@@ -138,6 +171,14 @@
     row.setAttribute('data-status', 'none');
     row.setAttribute('data-stock', '0');
     row.removeAttribute('data-nps-session-created');
+    // Keep a typed price as a staged value, but no deleted product can
+    // have a confirmed saved price.
+    const price = row.querySelector('input[data-field="price"]');
+    if (price) {
+      price.setAttribute('data-saved', '');
+      row.setAttribute('data-price', String(price.value ?? '').trim());
+      setFieldMessage(row, price.value === '' ? '' : 'Klar', price.value === '' ? '' : 'staged', 'price');
+    }
     updateSavedStock(row, input, 0);
     setBadge(row, 'Findes ikke', 'none');
     setFieldMessage(row, 'Fjernet ✓', 'ok');
@@ -184,11 +225,19 @@
         postId = String(created && created.post_id ? created.post_id : '').trim();
         if (!postId) throw new Error('Varen blev ikke oprettet.');
 
+        const initialPrice = await persistInitialPrice(row, postId);
         row.setAttribute('data-post', postId);
         row.setAttribute('data-status', 'draft');
         row.setAttribute('data-nps-session-created', '1');
         setBadge(row, 'Kladde', 'warn');
         createdNow = true;
+        // An edit made while the initial price request was pending remains
+        // in the input; hand it off to the existing game price-save handler.
+        // If the user is still editing, its normal blur/Enter will save it.
+        if (initialPrice?.newerEdit && row.isConnected &&
+            document.activeElement !== initialPrice.input) {
+          initialPrice.input.dispatchEvent(new Event('blur'));
+        }
       }
 
       if (desired <= 0 && isSessionCreated(row)) {

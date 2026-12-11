@@ -169,6 +169,7 @@ final class AdminRouter
             'nonce' => wp_create_nonce($nonceAction),
             'createAction' => $prefix . '_create',
             'setStockAction' => $prefix . '_set_stock_absolute',
+            'setPriceAction' => $prefix . '_set_price',
             'deleteAction' => $prefix . '_delete_product',
             'setIdSelector' => '#' . $prefix . '_set_id',
         ]);

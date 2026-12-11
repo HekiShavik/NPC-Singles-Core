@@ -24,3 +24,7 @@ jobs:
           php tests/condition-migration-plan.php
           php tests/condition-migration-catalog.php
           php tests/condition-history-preview.php
+      - name: Stock autocreate regression
+        run: |
+          node --check assets/stock-autocreate.js
+          node tests/stock-autocreate-price.test.cjs
