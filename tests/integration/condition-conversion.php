@@ -298,6 +298,48 @@ $second = $indexed['FIX-5|normal|EN'];
 verify($second['conditions']['nm']['stock'],0,'zero stock variant included');
 verify($second['conditions']['lp']['stock'],1,'second LP stock');
 verify($second['total_stock'],1,'second total');
+// New inventory registration must keep two conditions of the same
+// finish in independent history lines and not append to legacy history.
+$changes = [
+    ['parent_id'=>$historyId,'variation_id'=>$nmId,'condition'=>'nm','before'=>7,'after'=>9],
+    ['parent_id'=>$historyId,'variation_id'=>$lp->get_id(),'condition'=>'lp','before'=>2,'after'=>5],
+];
+$countBefore = (int)$wpdb->get_var("SELECT COUNT(*) FROM {$txTable}");
+try {
+    $history->applyConditionInventoryForTest($changes,static function(): void {
+        throw new RuntimeException('injected variant registration failure');
+    });
+    throw new LogicException('Expected registration failure');
+} catch (RuntimeException $e) {
+    verify($e->getMessage(),'injected variant registration failure','registration failure injection');
+}
+verify(wc_get_product($nmId)->get_stock_quantity(),7,'rollback restores NM');
+verify(wc_get_product($lp->get_id())->get_stock_quantity(),2,'rollback preserves LP');
+verify((int)$wpdb->get_var("SELECT COUNT(*) FROM {$txTable}"),$countBefore,'registration rollback removes transaction');
+$wrong = $changes;
+$wrong[1]['condition'] = 'nm';
+try {
+    $history->applyConditionInventoryForTest($wrong);
+    throw new LogicException('Expected condition mismatch rejection');
+} catch (DomainException $e) {}
+verify(wc_get_product($nmId)->get_stock_quantity(),7,'mismatch rejects entire batch');
+$inventoryId = $history->applyConditionInventoryForTest($changes);
+verify(wc_get_product($nmId)->get_stock_quantity(),9,'registered NM stock');
+verify(wc_get_product($lp->get_id())->get_stock_quantity(),5,'registered LP stock');
+verify((int)$wpdb->get_var("SELECT COUNT(*) FROM {$txTable}"),$countBefore+1,'separate batch transaction');
+$listed = array_values(array_filter($history->listTransactions('',100,0,0),static fn($r)=>$r['id']===$inventoryId))[0];
+verify($listed['type'],'condition_inventory','separate variant inventory type');
+verify($listed['delta_total'],5,'batch net quantity');
+verify(array_column($listed['lines'],'condition'),['nm','lp'],'distinct stored conditions');
+verify(array_column($listed['lines'],'product_id'),[$nmId,$lp->get_id()],'explicit variation IDs');
+verify(array_column($listed['lines'],'parent_id'),[$historyId,$historyId],'shared parent identity');
+verify($history->rollbackTransaction($inventoryId)['ok'],false,'old rollback cannot mutate variant batch');
+try {
+    $history->applyConditionInventoryForTest($changes);
+    throw new LogicException('Expected stale quantity rejection');
+} catch (DomainException $e) {}
+verify(wc_get_product($nmId)->get_stock_quantity(),9,'stale batch cannot add twice');
+verify($wpdb->get_results($wpdb->prepare("SELECT * FROM {$lineTable} WHERE transaction_id=%d ORDER BY id",$txId),ARRAY_A),$originalLines,'legacy lines unchanged by new registration');
 $parentWithStock = wc_get_product($historyId);
 $parentWithStock->set_manage_stock(true);
 $parentWithStock->set_stock_quantity(2);

@@ -246,7 +246,7 @@ class InventoryHistory
             if ($lineLimit > 0) {
                 $lines = $wpdb->get_results(
                     $wpdb->prepare(
-                        "SELECT id, product_id, card_id, card_number, card_name, finish, lang, action, qty_before, qty_after, delta_qty
+                        "SELECT id, product_id, card_id, card_number, card_name, finish, lang, action, qty_before, qty_after, delta_qty, meta_json
                          FROM {$this->linesTable}
                          WHERE transaction_id = %d
                          ORDER BY id ASC
@@ -259,7 +259,7 @@ class InventoryHistory
             } else {
                 $lines = $wpdb->get_results(
                     $wpdb->prepare(
-                        "SELECT id, product_id, card_id, card_number, card_name, finish, lang, action, qty_before, qty_after, delta_qty
+                        "SELECT id, product_id, card_id, card_number, card_name, finish, lang, action, qty_before, qty_after, delta_qty, meta_json
                          FROM {$this->linesTable}
                          WHERE transaction_id = %d
                          ORDER BY id ASC",
@@ -764,6 +764,131 @@ class InventoryHistory
             if ($marked !== 1) throw new \RuntimeException('Standændringen kunne ikke markeres fortrudt.');
             if ($wpdb->query('COMMIT') === false) throw new \RuntimeException('Testtransaktionen kunne ikke committes.');
             return $reversalId;
+        } catch (\Throwable $e) {
+            $wpdb->query('ROLLBACK');
+            wp_cache_flush();
+            throw $e;
+        }
+    }
+
+    /**
+     * Record a batch of stock changes on existing condition variants.
+     * Each request explicitly identifies its parent, stand, variant and
+     * expected stock. A new condition_inventory transaction is deliberately
+     * separate from legacy normal transactions, which may remain appendable.
+     *
+     * Prototype for the exclusive disposable integration DB only. A future
+     * production coordinator must cover concurrent stock writers, reservations,
+     * authentication, idempotency, durable recovery and ordinary rollback.
+     */
+    public function applyConditionInventoryForTest(array $changes, ?callable $afterFirstWrite = null): int
+    {
+        global $wpdb;
+        if (!defined('WP_CLI') || !WP_CLI || wp_get_environment_type() !== 'local'
+            || !defined('NPS_CONDITION_MIGRATION_TEST_ONLY') || NPS_CONDITION_MIGRATION_TEST_ONLY !== true) {
+            throw new \LogicException('Standlagerregistrering er endnu kun til isoleret integrationstest.');
+        }
+        if (!$changes || count($changes) > 100) throw new \InvalidArgumentException('Vælg mellem 1 og 100 lagerændringer.');
+        if ($wpdb->query('START TRANSACTION') === false) throw new \RuntimeException('Kunne ikke starte testtransaktion.');
+        try {
+            $lines = [];
+            $seen = [];
+            $parents = [];
+            $group = null;
+            foreach ($changes as $change) {
+                if (!is_array($change)) throw new \InvalidArgumentException('Ugyldig lagerændring.');
+                $parentId = $change['parent_id'] ?? null;
+                $variationId = $change['variation_id'] ?? null;
+                $condition = $change['condition'] ?? null;
+                $before = $change['before'] ?? null;
+                $after = $change['after'] ?? null;
+                if (!is_int($parentId) || $parentId <= 0 || !is_int($variationId) || $variationId <= 0 ||
+                    $parentId === $variationId || isset($seen[$variationId]) ||
+                    !is_string($condition) || Condition::normalize($condition) !== $condition ||
+                    !is_int($before) || !is_int($after) || $before < 0 || $after < 0 ||
+                    $before > 2147483647 || $after > 2147483647 || $before === $after) {
+                    throw new \InvalidArgumentException('Ugyldig eller gentaget standlagerændring.');
+                }
+                $seen[$variationId] = true;
+                $parent = ConditionProducts::parent($parentId);
+                if (!$parent->is_type('variable') || (int)$parent->get_id() !== $parentId) {
+                    throw new \DomainException('Der kræves et variabelt hovedprodukt.');
+                }
+                $view = ConditionStockView::forProduct($parent);
+                $entry = $view['conditions'][$condition] ?? null;
+                if ($view['condition_error'] || !$entry || $entry['post_id'] !== $variationId || $entry['stock'] !== $before) {
+                    throw new \DomainException('Standvariant eller forventet lager er ændret.');
+                }
+                $variant = ConditionProducts::stockProduct($parentId, $condition);
+                if (!$variant instanceof \WC_Product_Variation || !$variant->get_manage_stock('edit')
+                    || $variant->get_backorders('edit') !== 'no') {
+                    throw new \DomainException('Standvarianten har en lageropsætning, som ikke understøttes.');
+                }
+                // Validate actual game-specific identity; no guessed language
+                // or derived set ID is sufficient for a new history record.
+                foreach (['card_id','finish','language','set_id'] as $field) {
+                    $key = $this->meta($field);
+                    $values = $key !== '' ? get_post_meta($parentId, $key, false) : [];
+                    if (count($values) !== 1 || !is_scalar($values[0]) || trim((string)$values[0]) === '') {
+                        throw new \DomainException('Varen mangler entydig historikidentitet.');
+                    }
+                }
+                $snap = $this->snapshotProduct($parentId);
+                if (!$snap) throw new \DomainException('Varen kunne ikke læses.');
+                $scope = [$snap['set_id'], $snap['lang']];
+                if ($group === null) $group = $scope;
+                if ($scope !== $group) throw new \DomainException('En lagertransaktion skal tilhøre samme sæt og sprog.');
+                $lines[] = ['product'=>$variant,'snapshot'=>$snap,'condition'=>$condition,'before'=>$before,'after'=>$after];
+                $parents[$parentId] = true;
+            }
+
+            $first = $lines[0]['snapshot'];
+            $txId = $this->createTransaction($first['set_id'], $first['set_name'], $first['lang'], 'condition_inventory');
+            if (!$txId) throw new \RuntimeException('Lagertransaktionen kunne ikke oprettes.');
+            foreach ($lines as $index=>$line) {
+                $variant = $line['product'];
+                $snap = $line['snapshot'];
+                $variant->set_stock_quantity($line['after']);
+                $variant->set_stock_status($line['after'] > 0 ? 'instock' : 'outofstock');
+                if ((int)$variant->save() <= 0 || $wpdb->last_error) {
+                    throw new \RuntimeException('Standlageret kunne ikke gemmes.');
+                }
+                if (!$this->insertLine($txId, [
+                    'product_id'=>(int)$variant->get_id(),
+                    'card_id'=>$snap['card_id'],
+                    'card_number'=>$snap['card_number'],
+                    'card_name'=>$snap['card_name'],
+                    'finish'=>$snap['finish'],
+                    'lang'=>$snap['lang'],
+                    'action'=>'stock_changed',
+                    'qty_before'=>$line['before'],
+                    'qty_after'=>$line['after'],
+                    'meta'=>['parent_id'=>$snap['product_id'],'condition'=>$line['condition'],'source'=>'condition_inventory'],
+                ])) throw new \RuntimeException('Lagerhistorikken kunne ikke gemmes.');
+                if ($index === 0 && $afterFirstWrite !== null) $afterFirstWrite();
+            }
+            foreach (array_keys($parents) as $parentId) {
+                \WC_Product_Variable::sync($parentId);
+                wc_delete_product_transients($parentId);
+            }
+            wp_cache_flush();
+            foreach ($lines as $line) {
+                $fresh = wc_get_product($line['product']->get_id());
+                if (!$fresh instanceof \WC_Product_Variation ||
+                    (string)$fresh->get_stock_quantity('edit') !== (string)$line['after'] ||
+                    $fresh->get_stock_status('edit') !== ($line['after'] > 0 ? 'instock' : 'outofstock')) {
+                    throw new \RuntimeException('Verifikation af standlageret fejlede.');
+                }
+            }
+            $summary = $wpdb->get_row($wpdb->prepare(
+                "SELECT COUNT(*) AS line_count, COALESCE(SUM(delta_qty), 0) AS delta_total FROM {$this->linesTable} WHERE transaction_id = %d",
+                $txId
+            ), ARRAY_A);
+            $net = array_sum(array_map(static fn(array $line): int => $line['after'] - $line['before'], $lines));
+            if ($wpdb->last_error || !$summary || (int)$summary['line_count'] !== count($lines) ||
+                (int)$summary['delta_total'] !== $net) throw new \RuntimeException('Verifikation af lagerhistorikken fejlede.');
+            if ($wpdb->query('COMMIT') === false) throw new \RuntimeException('Testtransaktionen kunne ikke committes.');
+            return $txId;
         } catch (\Throwable $e) {
             $wpdb->query('ROLLBACK');
             wp_cache_flush();
@@ -1487,7 +1612,14 @@ class InventoryHistory
 
     private function formatLineForOutput(array $line): array
     {
+        // Use the condition recorded at the time, never the current product
+        // or an inferred label for historical rows that predate stand support.
+        $meta = json_decode((string)($line['meta_json'] ?? ''), true);
+        $condition = is_array($meta) && is_string($meta['condition'] ?? null)
+            ? Condition::normalize($meta['condition']) : null;
         return [
+            'condition' => $condition,
+            'parent_id' => is_array($meta) ? (int)($meta['parent_id'] ?? 0) : 0,
             'id' => (int)($line['id'] ?? 0),
             'product_id' => (int)($line['product_id'] ?? 0),
             'card_id' => (string)($line['card_id'] ?? ''),
