@@ -168,12 +168,13 @@ $lineTitle = static function (array $line): string {
                         <details class="<?php echo esc_attr($cssPrefix); ?>-history-page__details" <?php echo count($transactions) === 1 ? 'open' : ''; ?>>
                             <summary>Vis <?php echo esc_html((string)count($lines)); ?> linjer</summary>
                             <table class="widefat striped <?php echo esc_attr($cssPrefix); ?>-history-page__linetable">
-                                <thead><tr><th>Kort</th><th>Finish</th><th>Handling</th><th class="<?php echo esc_attr($cssPrefix); ?>-history-page__num">Før</th><th class="<?php echo esc_attr($cssPrefix); ?>-history-page__num">Efter</th><th class="<?php echo esc_attr($cssPrefix); ?>-history-page__num">Netto</th></tr></thead>
+                                <thead><tr><th>Kort</th><th>Finish</th><th>Stand</th><th>Handling</th><th class="<?php echo esc_attr($cssPrefix); ?>-history-page__num">Før</th><th class="<?php echo esc_attr($cssPrefix); ?>-history-page__num">Efter</th><th class="<?php echo esc_attr($cssPrefix); ?>-history-page__num">Netto</th></tr></thead>
                                 <tbody>
                                     <?php foreach ($lines as $line): ?>
                                         <tr>
                                             <td><strong><?php echo esc_html($lineTitle($line)); ?></strong><?php if (!empty($line['card_id'])): ?><br><code><?php echo esc_html((string)$line['card_id']); ?></code><?php endif; ?></td>
                                             <td><?php echo esc_html($finishLabel((string)($line['finish'] ?? ''))); ?></td>
+                                            <td><?php echo esc_html(!empty($line['condition']) ? strtoupper((string)$line['condition']) : '—'); ?></td>
                                             <td><?php echo esc_html($actionLabel((string)($line['action'] ?? ''))); ?></td>
                                             <td class="<?php echo esc_attr($cssPrefix); ?>-history-page__num"><?php echo esc_html((string)(int)($line['qty_before'] ?? 0)); ?></td>
                                             <td class="<?php echo esc_attr($cssPrefix); ?>-history-page__num"><?php echo esc_html((string)(int)($line['qty_after'] ?? 0)); ?></td>

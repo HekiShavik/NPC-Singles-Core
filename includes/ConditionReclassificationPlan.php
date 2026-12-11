@@ -5,7 +5,7 @@ if (!defined('ABSPATH')) exit;
 
 /**
  * Read-only plan for reclassifying the net positive stock recorded by a
- * legacy normal transaction. No SKU, stock, price or history writes.
+ * normal NM transaction (historical or explicit). No writes.
  */
 final class ConditionReclassificationPlan
 {
@@ -31,6 +31,16 @@ final class ConditionReclassificationPlan
             $before = self::quantity($line['qty_before'] ?? null);
             $after = self::quantity($line['qty_after'] ?? null);
             $action = $line['action'] ?? '';
+            try {
+                $identity = HistoryStockReference::identity($line);
+                if ($identity['condition'] !== Condition::DEFAULT) {
+                    $conflicts[] = ['line_id'=>$lineId,'product_id'=>$id,'issue'=>'NON_NM_HISTORY_LINE'];
+                    continue;
+                }
+            } catch (\DomainException $e) {
+                $conflicts[] = ['line_id'=>$lineId,'product_id'=>$id,'issue'=>'INVALID_HISTORY_IDENTITY'];
+                continue;
+            }
             if ($id <= 0 || $lineId <= 0 || $before === null || $after === null ||
                 !in_array($action, ['created_product','stock_changed'], true) ||
                 $after < $before || !isset($line['delta_qty']) ||
@@ -48,6 +58,7 @@ final class ConditionReclassificationPlan
                     $group['line']['card_id'] !== $line['card_id'] ||
                     $group['line']['finish'] !== $line['finish'] ||
                     $group['line']['lang'] !== $line['lang'] ||
+                    $group['parent_id'] !== $identity['parent_id'] ||
                     $action === 'created_product') {
                     $conflicts[] = ['line_id'=>$lineId,'product_id'=>$id,'issue'=>'INCONSISTENT_HISTORY_LINES'];
                 }
@@ -55,14 +66,16 @@ final class ConditionReclassificationPlan
                 $group['line_ids'][] = $lineId;
                 unset($group);
             } else {
-                $groups[$id] = ['line'=>$line,'before'=>$before,'after'=>$after,'line_ids'=>[$lineId]];
+                $groups[$id] = ['line'=>$line,'parent_id'=>$identity['parent_id'],'before'=>$before,'after'=>$after,'line_ids'=>[$lineId]];
             }
         }
 
         $moves = [];
         $warnings = [];
         $total = 0;
+        $seenSources = [];
         foreach ($groups as $id=>$group) {
+            $parentId = $group['parent_id'];
             $qty = $group['after'] - $group['before'];
             if ($qty <= 0) continue;
             try {
@@ -71,12 +84,16 @@ final class ConditionReclassificationPlan
                 $targetId = $current['target_id'] ?? null;
                 $sourceStock = self::quantity($current['source_stock'] ?? null);
                 $targetStock = self::quantity($current['target_stock'] ?? null);
-                if ($sourceId <= 0 || $sourceId === $id || ($targetId !== null && ((int)$targetId <= 0 || (int)$targetId === $sourceId || (int)$targetId === $id)) ||
+                if ($sourceId <= 0 || $sourceId === $parentId ||
+                    ($id !== $parentId && $sourceId !== $id) ||
+                    isset($seenSources[$sourceId]) ||
+                    ($targetId !== null && ((int)$targetId <= 0 || (int)$targetId === $sourceId || (int)$targetId === $parentId)) ||
                     $sourceStock === null || $targetStock === null ||
                     ($targetId === null && $targetStock !== 0) ||
                     $targetStock > PHP_INT_MAX - $qty || $total > PHP_INT_MAX - $qty) {
                     throw new \DomainException('Ugyldig variant- eller lagerreference.');
                 }
+                $seenSources[$sourceId] = true;
                 if ($sourceStock < $qty) {
                     $conflicts[] = ['product_id'=>$id,'issue'=>'INSUFFICIENT_NM_STOCK','required'=>$qty,'available'=>$sourceStock];
                     continue;
@@ -85,7 +102,7 @@ final class ConditionReclassificationPlan
                     $warnings[] = ['product_id'=>$id,'issue'=>'LATER_STOCK_MOVEMENT_OR_MISMATCH'];
                 }
                 $moves[] = [
-                    'parent_id'=>$id,
+                    'parent_id'=>$parentId,
                     'card_id'=>(string)$group['line']['card_id'],
                     'finish'=>(string)$group['line']['finish'],
                     'language'=>(string)$group['line']['lang'],

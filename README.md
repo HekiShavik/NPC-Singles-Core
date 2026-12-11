@@ -119,3 +119,11 @@ Next stages: isolate explicitly triggered migration in a removable module; updat
 - Variable parents intentionally have null legacy scalar stock/price; aggregate stock is read-only. Invalid variation models return no partial condition list and an explicit error. No fallback to another condition's price.
 - The legacy shared admin stock delta, absolute stock, price and hard-delete endpoints now reject non-simple products. Publish/draft status still belongs to the parent. Other writers and game-specific UI code require separate auditing; no production migration.
 - Real WooCommerce integration verifies old simple read compatibility, migrated parent identity, independent NM/LP prices and quantities, zero stock, aggregate and invalid-model rejection.
+
+## 0.9.0-alpha.12 — ordinary inventory history with condition
+
+- Old inventory lines with no condition metadata are NM by definition, without modifying original history. A common HistoryStockReference resolves either historical parent IDs or explicit stock-bearing variation IDs; both are normal inventory history.
+- Test-only stock registration validates explicit parent, variation and condition plus expected previous stock before any write. Existing variants only; batches contain at most 100 unique variations from one set/language. Uses ordinary normal transactions and same-user/set/language append grouping, preserving stand metadata through ordinary compaction. No separate condition_inventory transaction type.
+- Reclassification preview accepts both legacy and explicit NM lines, rejects mixed non-NM history and duplicate resolved stock references. Current scope is NM-to-other-condition correction; general reclassification of mixed stands is not implemented.
+- Real WooCommerce tests exercise distinct NM/LP lines, reused transaction, compaction, old NM display, explicit NM preview, stale and mismatched requests and injected rollback. Existing legacy rollback refuses variants pending unified variant-aware rollback.
+- Writes remain local disposable WP-CLI only; production coordination, idempotency, reservations, variant creation, ordinary rollback and admin controls are outstanding. No production migration or deployment.
