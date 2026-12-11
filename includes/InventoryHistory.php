@@ -779,7 +779,7 @@ class InventoryHistory
     }
 
     /**
-     * Record a batch of stock changes on existing condition variants.
+     * Record a batch of stock and optional regular-price changes on stands.
      * Each request explicitly identifies its parent, stand, variant and
      * expected stock. A null variant ID explicitly expects an absent
      * stand and permits creation when the starting quantity is zero.
@@ -816,12 +816,25 @@ class InventoryHistory
                 $condition = $change['condition'] ?? null;
                 $before = $change['before'] ?? null;
                 $after = $change['after'] ?? null;
+                $hasPrice = array_key_exists('price_before',$change) || array_key_exists('price_after',$change);
+                $priceBefore = $change['price_before'] ?? null;
+                $priceAfter = $change['price_after'] ?? null;
+                if ($hasPrice && (!is_string($priceBefore) || !is_string($priceAfter))) {
+                    throw new \InvalidArgumentException('Både forventet og ny pris skal angives.');
+                }
+                if ($hasPrice) {
+                    $priceBefore = ConditionPrice::normalize($priceBefore);
+                    $priceAfter = ConditionPrice::normalize($priceAfter);
+                }
+                $stockChanged = $before !== $after;
+                $priceChanged = $hasPrice && $priceBefore !== $priceAfter;
                 if (!is_int($parentId) || $parentId <= 0 ||
                     ($variationId !== null && (!is_int($variationId) || $variationId <= 0 || $parentId === $variationId)) ||
                     !is_string($condition) || Condition::normalize($condition) !== $condition ||
                     !is_int($before) || !is_int($after) || $before < 0 || $after < 0 ||
-                    $before > 2147483647 || $after > 2147483647 || $before === $after ||
-                    ($variationId === null && $before !== 0)) {
+                    $before > 2147483647 || $after > 2147483647 ||
+                    (!$stockChanged && !$priceChanged) ||
+                    ($variationId === null && ($before !== 0 || !$stockChanged || ($hasPrice && $priceBefore !== '')))) {
                     throw new \InvalidArgumentException('Ugyldig standlagerændring.');
                 }
                 $key = $parentId . ':' . $condition;
@@ -852,6 +865,9 @@ class InventoryHistory
                     || $variant->get_backorders('edit') !== 'no') {
                     throw new \DomainException('Standvarianten har en lageropsætning, som ikke understøttes.');
                 }
+                if ($variant !== null && $hasPrice) {
+                    ConditionPrice::assertChange($variant,$priceBefore,$priceAfter);
+                }
                 // Validate actual game-specific identity; no guessed language
                 // or derived set ID is sufficient for a new history record.
                 foreach (['card_id','finish','language','set_id'] as $field) {
@@ -866,21 +882,28 @@ class InventoryHistory
                 $scope = [$snap['set_id'], $snap['lang']];
                 if ($group === null) $group = $scope;
                 if ($scope !== $group) throw new \DomainException('En lagertransaktion skal tilhøre samme sæt og sprog.');
-                $lines[] = ['product'=>$variant,'new_sku'=>$newSku,'snapshot'=>$snap,'condition'=>$condition,'before'=>$before,'after'=>$after];
+                $lines[] = ['product'=>$variant,'new_sku'=>$newSku,'snapshot'=>$snap,'condition'=>$condition,
+                    'before'=>$before,'after'=>$after,'stock_changed'=>$stockChanged,
+                    'has_price'=>$hasPrice,'price_before'=>$priceBefore,'price_after'=>$priceAfter];
                 $parents[$parentId] = true;
             }
 
             $first = $lines[0]['snapshot'];
-            $txId = $this->getOrCreateAppendableTransaction($first['set_id'], $first['set_name'], $first['lang']);
-            if (!$txId) throw new \RuntimeException('Lagertransaktionen kunne ikke oprettes.');
-            $prior = $wpdb->get_row($wpdb->prepare(
-                "SELECT COUNT(*) AS line_count, COALESCE(SUM(delta_qty), 0) AS delta_total FROM {$this->linesTable} WHERE transaction_id = %d",
-                $txId
-            ), ARRAY_A);
-            if ($wpdb->last_error || !$prior) throw new \RuntimeException('Lagerhistorikken kunne ikke læses.');
+            $stockLines = array_filter($lines, static fn(array $line): bool=>$line['stock_changed']);
+            $txId = 0;
+            $prior = null;
+            if ($stockLines) {
+                $txId = $this->getOrCreateAppendableTransaction($first['set_id'], $first['set_name'], $first['lang']);
+                if (!$txId) throw new \RuntimeException('Lagertransaktionen kunne ikke oprettes.');
+                $prior = $wpdb->get_row($wpdb->prepare(
+                    "SELECT COUNT(*) AS line_count, COALESCE(SUM(delta_qty), 0) AS delta_total FROM {$this->linesTable} WHERE transaction_id = %d",
+                    $txId
+                ), ARRAY_A);
+                if ($wpdb->last_error || !$prior) throw new \RuntimeException('Lagerhistorikken kunne ikke læses.');
+            }
             // Check the existing per-variant sequence before appending.
             // A gap must not be hidden by normal history compaction.
-            foreach ($lines as $line) {
+            foreach ($stockLines as $line) {
                 if ($line['product'] === null) continue;
                 $id = (int)$line['product']->get_id();
                 $previous = $this->findMergeableLines($txId,$id,'','','');
@@ -912,12 +935,17 @@ class InventoryHistory
                 if ((string)$variant->get_stock_quantity('edit') !== (string)$line['before']) {
                     throw new \DomainException('Standlageret er ændret siden planen.');
                 }
-                $variant->set_stock_quantity($line['after']);
-                $variant->set_stock_status($line['after'] > 0 ? 'instock' : 'outofstock');
-                if ((int)$variant->save() <= 0 || $wpdb->last_error) {
-                    throw new \RuntimeException('Standlageret kunne ikke gemmes.');
+                if ($line['stock_changed']) {
+                    $variant->set_stock_quantity($line['after']);
+                    $variant->set_stock_status($line['after'] > 0 ? 'instock' : 'outofstock');
                 }
-                if (!$this->insertLine($txId, [
+                if ($line['has_price']) {
+                    ConditionPrice::apply($variant,$line['price_before'],$line['price_after']);
+                }
+                if ((int)$variant->save() <= 0 || $wpdb->last_error) {
+                    throw new \RuntimeException('Standens lager eller pris kunne ikke gemmes.');
+                }
+                if ($line['stock_changed'] && !$this->insertLine($txId, [
                     'product_id'=>(int)$variant->get_id(),
                     'card_id'=>$snap['card_id'],
                     'card_number'=>$snap['card_number'],
@@ -940,22 +968,25 @@ class InventoryHistory
                 $fresh = wc_get_product($line['product']->get_id());
                 if (!$fresh instanceof \WC_Product_Variation ||
                     (string)$fresh->get_stock_quantity('edit') !== (string)$line['after'] ||
-                    $fresh->get_stock_status('edit') !== ($line['after'] > 0 ? 'instock' : 'outofstock')) {
-                    throw new \RuntimeException('Verifikation af standlageret fejlede.');
+                    ($line['stock_changed'] && $fresh->get_stock_status('edit') !== ($line['after'] > 0 ? 'instock' : 'outofstock')) ||
+                    ($line['has_price'] && ConditionPrice::normalize((string)$fresh->get_regular_price('edit')) !== $line['price_after'])) {
+                    throw new \RuntimeException('Verifikation af standens lager eller pris fejlede.');
                 }
             }
-            $summary = $wpdb->get_row($wpdb->prepare(
-                "SELECT COUNT(*) AS line_count, COALESCE(SUM(delta_qty), 0) AS delta_total FROM {$this->linesTable} WHERE transaction_id = %d",
-                $txId
-            ), ARRAY_A);
-            $net = array_sum(array_map(static fn(array $line): int => $line['after'] - $line['before'], $lines));
-            if ($wpdb->last_error || !$summary ||
-                (int)$summary['line_count'] !== (int)$prior['line_count'] + count($lines) ||
-                (int)$summary['delta_total'] !== (int)$prior['delta_total'] + $net) {
-                throw new \RuntimeException('Verifikation af lagerhistorikken fejlede.');
+            if ($txId) {
+                $summary = $wpdb->get_row($wpdb->prepare(
+                    "SELECT COUNT(*) AS line_count, COALESCE(SUM(delta_qty), 0) AS delta_total FROM {$this->linesTable} WHERE transaction_id = %d",
+                    $txId
+                ), ARRAY_A);
+                $net = array_sum(array_map(static fn(array $line): int => $line['after'] - $line['before'], $stockLines));
+                if ($wpdb->last_error || !$summary ||
+                    (int)$summary['line_count'] !== (int)$prior['line_count'] + count($stockLines) ||
+                    (int)$summary['delta_total'] !== (int)$prior['delta_total'] + $net) {
+                    throw new \RuntimeException('Verifikation af lagerhistorikken fejlede.');
+                }
+                $this->touchTransaction($txId);
+                if ($wpdb->last_error) throw new \RuntimeException('Lagertransaktionen kunne ikke opdateres.');
             }
-            $this->touchTransaction($txId);
-            if ($wpdb->last_error) throw new \RuntimeException('Lagertransaktionen kunne ikke opdateres.');
             if ($wpdb->query('COMMIT') === false) throw new \RuntimeException('Testtransaktionen kunne ikke committes.');
             return $txId;
         } catch (\Throwable $e) {

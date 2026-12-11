@@ -288,6 +288,7 @@ class ProductImportService
             !is_string($price) || ($price !== '' && !preg_match('/^[0-9]+(?:\.[0-9]+)?$/D',$price))) {
             throw new \InvalidArgumentException('Ugyldig oprettelse af kort eller stand.');
         }
+        $price = ConditionPrice::normalize($price);
         $job['finish'] = $finish = ($this->config['canonical_finish'])($finish);
         $job['lang'] = $lang = strtoupper($lang);
         $setInfo['id'] = $setId;
@@ -306,8 +307,7 @@ class ProductImportService
             $variant = ConditionParentWriter::initializeDraft($id,$base,$condition);
             $variant->set_stock_quantity($quantity);
             $variant->set_stock_status($quantity > 0 ? 'instock' : 'outofstock');
-            $variant->set_regular_price($price);
-            $variant->set_price($price);
+            ConditionPrice::apply($variant,'',$price);
             $variationId = (int)$variant->save();
             if ($variationId <= 0 || $wpdb->last_error) throw new \RuntimeException('Ny stand kunne ikke gemmes.');
             ProductDefaults::applyWeight($id,(string)$this->config['game_id']);
