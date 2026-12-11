@@ -415,6 +415,67 @@ $simpleTx = (int)$wpdb->get_var("SELECT MAX(id) FROM {$txTable}");
 verify($history->rollbackTransaction($simpleTx)['ok'],true,'simple created rollback');
 verify((bool)wc_get_product($simpleCreated),false,'simple product removed as before');
 
+// Daily inventory entry can add a missing stand, without converting
+// the parent again or copying an NM price. Variant creation and history
+// are included in the same disposable transaction.
+$missingParent = fixture('FIX-NEW-STAND',4,'publish','19');
+update_post_meta($missingParent,'_nps_set_id','new-stand-set');
+$missingNm = TestConverter::convert($missingParent,plan($missingParent)['fingerprint']);
+$missingChanges = [
+    ['parent_id'=>$missingParent,'variation_id'=>null,'condition'=>'lp','before'=>0,'after'=>3],
+    ['parent_id'=>$missingParent,'variation_id'=>null,'condition'=>'gd','before'=>0,'after'=>2],
+];
+$beforeMissingCount = (int)$wpdb->get_var("SELECT COUNT(*) FROM {$txTable}");
+try {
+    $history->applyConditionInventoryForTest($missingChanges,static function(): void {
+        throw new RuntimeException('injected new stand failure');
+    });
+    throw new LogicException('Expected new stand registration failure');
+} catch (RuntimeException $e) {
+    verify($e->getMessage(),'injected new stand failure','new stand fault');
+}
+verify(\NPS\Core\ConditionProducts::stockProduct($missingParent,'lp'),null,'failed creation leaves no LP');
+verify(wc_get_product_id_by_sku('FIX-NEW-STAND-LP'),0,'failed creation restores SKU lookup');
+verify((int)$wpdb->get_var("SELECT COUNT(*) FROM {$txTable}"),$beforeMissingCount,'failed creation removes history');
+verify(count(wc_get_product($missingParent)->get_attributes()['pa_condition']->get_options()),1,'failed creation restores parent options');
+
+$duplicate = [$missingChanges[0],$missingChanges[0]];
+try {
+    $history->applyConditionInventoryForTest($duplicate);
+    throw new LogicException('Expected duplicate missing stand rejection');
+} catch (InvalidArgumentException $e) {}
+verify(\NPS\Core\ConditionProducts::stockProduct($missingParent,'lp'),null,'duplicate request makes no variant');
+$collisionId = fixture('FIX-NEW-STAND-GD',0,'draft','10');
+try {
+    $history->applyConditionInventoryForTest($missingChanges);
+    throw new LogicException('Expected SKU conflict');
+} catch (DomainException $e) {}
+verify(\NPS\Core\ConditionProducts::stockProduct($missingParent,'lp'),null,'SKU collision rejects whole batch');
+wp_delete_post($collisionId,true);
+$missingTx = $history->applyConditionInventoryForTest($missingChanges);
+$missingLp = \NPS\Core\ConditionProducts::stockProduct($missingParent,'lp');
+$missingGd = \NPS\Core\ConditionProducts::stockProduct($missingParent,'gd');
+verify($missingLp->get_sku('edit'),'FIX-NEW-STAND-LP','LP SKU uses common convention');
+verify($missingGd->get_sku('edit'),'FIX-NEW-STAND-GD','GD SKU uses common convention');
+verify($missingLp->get_stock_quantity('edit'),3,'new LP stock');
+verify($missingGd->get_stock_quantity('edit'),2,'new GD stock');
+verify($missingLp->get_regular_price('edit'),'','LP not priced from NM');
+verify(wc_get_product($missingNm)->get_stock_quantity('edit'),4,'NM unchanged');
+verify(wc_get_product($missingNm)->get_regular_price('edit'),'19','NM price unchanged');
+$registered = array_values(array_filter($history->listTransactions('',100,0,0),static fn($r)=>$r['id']===$missingTx))[0];
+verify($registered['type'],'normal','new variants use normal history');
+verify(array_column($registered['lines'],'condition'),['lp','gd'],'new stands recorded');
+verify(array_column($registered['lines'],'product_id'),[$missingLp->get_id(),$missingGd->get_id()],'new actual stock IDs recorded');
+try {
+    $history->applyConditionInventoryForTest($missingChanges);
+    throw new LogicException('Expected stale absence rejection');
+} catch (DomainException $e) {}
+verify(wc_get_product($missingLp->get_id())->get_stock_quantity('edit'),3,'stale creation cannot add twice');
+verify($history->rollbackTransaction($missingTx)['ok'],true,'new stand batch uses ordinary rollback');
+verify(wc_get_product($missingLp->get_id())->get_stock_quantity('edit'),0,'rollback empties new LP');
+verify(wc_get_product($missingGd->get_id())->get_stock_quantity('edit'),0,'rollback empties new GD');
+verify(wc_get_product($missingNm)->get_stock_quantity('edit'),4,'rollback preserves NM');
+
 $parentWithStock = wc_get_product($historyId);
 $parentWithStock->set_manage_stock(true);
 $parentWithStock->set_stock_quantity(2);

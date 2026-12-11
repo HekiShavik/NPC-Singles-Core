@@ -134,3 +134,10 @@ Next stages: isolate explicitly triggered migration in a removable module; updat
 - One ordinary rollback implementation creates the inverse history transaction and preserves recorded condition. A migrated creation rolls back only its NM quantity; the parent and other stands remain. Unmigrated simple creation retains existing delete semantics.
 - Variant execution is still gated to disposable local WP-CLI integration tests. Simple-product rollback remains available, with its existing non-atomic production limitation. Test transactions cover injected failure, mixed NM/LP, old created-product reference, preservation of other stands and simple-product rollback.
 - No production migration or variant admin write activation. Production-wide coordination and recovery remain required.
+
+## 0.9.0-alpha.14 — missing condition during inventory registration
+
+- An explicit null variation_id expects an absent non-NM stand, zero previous quantity and positive new quantity. Existing variants still require their exact ID and previous quantity. Duplicate stand requests, stale absence and planned SKU collisions fail before writes.
+- One shared ConditionVariationWriter creation method for registration and reclassification. New non-NM SKUs use the existing NM SKU plus an uppercase condition suffix; NM keeps its original SKU. Existing SKUs and prices stay unchanged; new stands start unpriced.
+- Test-only inventory registration creates missing variants inside the same disposable database transaction as the stock and ordinary history entries. Rollback uses the common path and leaves zero-stock variants in place.
+- Tests cover missing stands, SKU collision, injected creation failure, retry rejection, normal history and inverse stock. No production writes, migration, or admin UI activation yet. Initial parent creation, production coordination, and stock/price endpoints remain outstanding.
