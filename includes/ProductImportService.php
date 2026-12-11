@@ -188,26 +188,7 @@ class ProductImportService
             update_post_meta($post_id, '_stock', $qty);
             update_post_meta($post_id, '_stock_status', $qty > 0 ? 'instock' : 'outofstock');
 
-            $set_code = trim((string)($setInfo['ptcgoCode'] ?? ''));
-            if ($set_code === '') {
-                $set_code = trim((string)($setInfo['id'] ?? $set_id));
-            }
-
-            $card_number = trim((string)($snap['number'] ?? $cardId));
-            $formatNumber = $this->config['format_card_number'];
-            $card_number = $formatNumber($card_number);
-
-            $finishCode = $this->config['sku_finish_code'];
-            $finish_code = $finishCode((string)$j['finish']);
-            $card_lang = trim((string)($snap['lang'] ?? $j['lang']));
-
-            $sku = sprintf(
-                (string)$this->config['sku_format'],
-                $card_lang,
-                strtoupper($set_code),
-                $card_number,
-                $finish_code
-            );
+            $sku = $this->baseSku($set_id, $setInfo, $snap, $j);
 
             $product = wc_get_product($post_id);
             if ($product) {
@@ -253,6 +234,107 @@ class ProductImportService
         }
 
         return ['type' => 'created', 'data' => $data];
+    }
+
+    /** Existing game-specific SKU construction, shared by both workflows. */
+    protected function baseSku(string $set_id, array $setInfo, array $snap, array $j): string
+    {
+        $cardId = (string)($j['cardId'] ?? '');
+        $set_code = trim((string)($setInfo['ptcgoCode'] ?? ''));
+        if ($set_code === '') {
+            $set_code = trim((string)($setInfo['id'] ?? $set_id));
+        }
+
+        $card_number = trim((string)($snap['number'] ?? $cardId));
+        $formatNumber = $this->config['format_card_number'];
+        $card_number = $formatNumber($card_number);
+
+        $finishCode = $this->config['sku_finish_code'];
+        $finish_code = $finishCode((string)$j['finish']);
+        $card_lang = trim((string)($snap['lang'] ?? $j['lang']));
+
+        return sprintf(
+            (string)$this->config['sku_format'],
+            $card_lang,
+            strtoupper($set_code),
+            $card_number,
+            $finish_code
+        );
+
+    }
+
+    /**
+     * Shared new-product flow, exercised only with a disposable DB and a
+     * fixture builder. The real game builder's media/network side effects
+     * are not transaction-safe; production orchestration remains disabled.
+     */
+    public function createConditionProductForTest(string $setId, array $setInfo, array $snap, array $job, ?callable $afterWrite = null): array
+    {
+        global $wpdb;
+        if (!defined('WP_CLI') || !WP_CLI || wp_get_environment_type() !== 'local' ||
+            !defined('NPS_CONDITION_MIGRATION_TEST_ONLY') || NPS_CONDITION_MIGRATION_TEST_ONLY !== true) {
+            throw new \LogicException('Standoprettelse er endnu kun til isoleret integrationstest.');
+        }
+        $cardId = $job['cardId'] ?? null;
+        $lang = $job['lang'] ?? null;
+        $finish = $job['finish'] ?? null;
+        $condition = $job['condition'] ?? null;
+        $quantity = $job['qty'] ?? null;
+        $price = $job['price'] ?? '';
+        if ($setId === '' || !is_string($cardId) || $cardId === '' || ($snap['id'] ?? null) !== $cardId ||
+            !is_string($lang) || $lang === '' || !is_string($finish) || $finish === '' ||
+            !is_string($condition) || Condition::normalize($condition) !== $condition ||
+            !is_int($quantity) || $quantity < 0 || $quantity > 2147483647 ||
+            !is_string($price) || ($price !== '' && !preg_match('/^[0-9]+(?:\.[0-9]+)?$/D',$price))) {
+            throw new \InvalidArgumentException('Ugyldig oprettelse af kort eller stand.');
+        }
+        $job['finish'] = $finish = ($this->config['canonical_finish'])($finish);
+        $job['lang'] = $lang = strtoupper($lang);
+        $setInfo['id'] = $setId;
+        $key = $cardId . '|' . $finish . '|' . $lang;
+        $base = $this->baseSku($setId,$setInfo,$snap,$job);
+        $sku = ConditionVariationWriter::skuForCondition($base,$condition);
+        if ($wpdb->query('START TRANSACTION') === false) throw new \RuntimeException('Kunne ikke starte testtransaktion.');
+        try {
+            $existing = $this->productIndex->existingByCardIds([$cardId],$lang);
+            if (isset($existing['existing'][$key]) || wc_get_product_id_by_sku($base) || wc_get_product_id_by_sku($sku)) {
+                throw new \DomainException('Kortet eller varenummeret findes allerede.');
+            }
+            $res = $this->products->create_draft_product_from_card_snapshot($snap,$finish,$lang,$setInfo);
+            $id = (int)($res['post_id'] ?? 0);
+            if (empty($res['ok']) || $id <= 0) throw new \RuntimeException('Ny kladde kunne ikke oprettes.');
+            $variant = ConditionParentWriter::initializeDraft($id,$base,$condition);
+            $variant->set_stock_quantity($quantity);
+            $variant->set_stock_status($quantity > 0 ? 'instock' : 'outofstock');
+            $variant->set_regular_price($price);
+            $variant->set_price($price);
+            $variationId = (int)$variant->save();
+            if ($variationId <= 0 || $wpdb->last_error) throw new \RuntimeException('Ny stand kunne ikke gemmes.');
+            ProductDefaults::applyWeight($id,(string)$this->config['game_id']);
+            $transactionId = $this->history->recordCreatedConditionProduct($id,$variationId,$condition,$setId,$cardId,$finish,$lang,$quantity);
+            \WC_Product_Variable::sync($id);
+            wc_delete_product_transients($id);
+            if ($afterWrite !== null) $afterWrite();
+            wp_cache_flush();
+            $freshParent = wc_get_product($id);
+            $view = ConditionStockView::forProduct($freshParent);
+            $fresh = wc_get_product($variationId);
+            if ($freshParent->get_status('edit') !== 'draft' || $view['condition_error'] ||
+                array_keys($view['conditions']) !== [$condition] ||
+                $view['conditions'][$condition]['post_id'] !== $variationId ||
+                $view['total_stock'] !== $quantity || !$fresh || $fresh->get_sku('edit') !== $sku ||
+                (int)wc_get_product_id_by_sku($sku) !== $variationId ||
+                (string)$fresh->get_regular_price('edit') !== (string)$variant->get_regular_price('edit') ||
+                get_post_meta($id, LegacyStockReference::META_NM_VARIATION_ID, false)) {
+                throw new \RuntimeException('Verifikation af ny standvare fejlede.');
+            }
+            if ($wpdb->query('COMMIT') === false) throw new \RuntimeException('Testtransaktionen kunne ikke committes.');
+            return ['post_id'=>$id,'variation_id'=>$variationId,'transaction_id'=>$transactionId,'condition'=>$condition,'sku'=>$sku];
+        } catch (\Throwable $e) {
+            $wpdb->query('ROLLBACK');
+            wp_cache_flush();
+            throw $e;
+        }
     }
 
     protected function repairMissingImages(): bool

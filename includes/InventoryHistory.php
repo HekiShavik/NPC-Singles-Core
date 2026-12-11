@@ -129,6 +129,36 @@ class InventoryHistory
         );
     }
 
+    /**
+     * Record the first explicitly identified stand of a new parent.
+     * Caller owns the transaction. No legacy parent-ID marker is created.
+     */
+    public function recordCreatedConditionProduct(int $parentId, int $variationId, string $condition, string $setId, string $cardId, string $finish, string $lang, int $quantity): int
+    {
+        global $wpdb;
+        $snap = $this->snapshotProduct($parentId);
+        if (!$snap || $snap['set_id'] !== $setId || $quantity < 0 || $quantity > 2147483647) {
+            throw new \DomainException('Ny vare matcher ikke lagerhistorikken.');
+        }
+        $this->assertHistoricalCardIdentity($parentId, ['card_id'=>$cardId,'finish'=>$finish,'lang'=>$lang]);
+        $variant = HistoryStockReference::resolve([
+            'product_id'=>$variationId,'meta_json'=>wp_json_encode(['parent_id'=>$parentId,'condition'=>$condition]),
+        ]);
+        if (!$variant instanceof \WC_Product_Variation || (string)$variant->get_stock_quantity('edit') !== (string)$quantity) {
+            throw new \DomainException('Ny standvariant matcher ikke lagerhistorikken.');
+        }
+        $txId = $this->getOrCreateAppendableTransaction($setId,$snap['set_name'],$snap['lang']);
+        if (!$txId || !$this->insertLine($txId, [
+            'product_id'=>$variationId,'card_id'=>$cardId,'card_number'=>$snap['card_number'],
+            'card_name'=>$snap['card_name'],'finish'=>$finish,'lang'=>$snap['lang'],
+            'action'=>'created_product','qty_before'=>0,'qty_after'=>$quantity,
+            'meta'=>['parent_id'=>$parentId,'condition'=>$condition,'source'=>'condition_create'],
+        ])) throw new \RuntimeException('Ny vares lagerhistorik kunne ikke gemmes.');
+        $this->touchTransaction($txId);
+        if ($wpdb->last_error) throw new \RuntimeException('Lagerhistorikken kunne ikke opdateres.');
+        return $txId;
+    }
+
     public function recordStockChangeForProduct(int $productId, int $qtyBefore, int $qtyAfter, string $source = 'stock_change'): void
     {
         $qtyBefore = max(0, $qtyBefore);
@@ -752,7 +782,7 @@ class InventoryHistory
      * Record a batch of stock changes on existing condition variants.
      * Each request explicitly identifies its parent, stand, variant and
      * expected stock. A null variant ID explicitly expects an absent
-     * non-NM stand and permits creation when the starting quantity is zero.
+     * stand and permits creation when the starting quantity is zero.
      * Uses ordinary normal transactions and the same
      * same-set append grouping. The historical parent-ID format is simply
      * an implicit NM reference, not a separate history type.
@@ -791,7 +821,7 @@ class InventoryHistory
                     !is_string($condition) || Condition::normalize($condition) !== $condition ||
                     !is_int($before) || !is_int($after) || $before < 0 || $after < 0 ||
                     $before > 2147483647 || $after > 2147483647 || $before === $after ||
-                    ($variationId === null && ($condition === Condition::DEFAULT || $before !== 0))) {
+                    ($variationId === null && $before !== 0)) {
                     throw new \InvalidArgumentException('Ugyldig standlagerændring.');
                 }
                 $key = $parentId . ':' . $condition;

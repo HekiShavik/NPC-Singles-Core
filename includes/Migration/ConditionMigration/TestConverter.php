@@ -60,6 +60,7 @@ final class TestConverter
             wc_delete_product_transients($id);
             clean_post_cache($id);
 
+            ConditionVariationWriter::setBaseSku($id, $source['sku']);
             $nm = ConditionVariationWriter::ensure($id, Condition::DEFAULT, $source['sku']);
             $nm->set_regular_price($source['regular_price']);
             $nm->set_sale_price($source['sale_price']);
