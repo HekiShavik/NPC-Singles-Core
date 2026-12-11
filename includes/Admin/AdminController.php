@@ -41,6 +41,55 @@ class AdminController
             "display_card_name" => static fn(array $snap): string => (string)($snap["name"] ?? ""),
             "debug" => static function (string $message, array $context): void {},
         ], $config);
+
+        $game = (string)$this->config['game_id'];
+        if ($game !== '') {
+            add_action('wp_ajax_nps_condition_update_' . $game, [$this,'ajax_condition_update']);
+        }
+    }
+
+    /** A single authenticated endpoint for all games, only enabled at cutover. */
+    public function ajax_condition_update(): void
+    {
+        check_ajax_referer((string)$this->config['nonce_action'],'nonce');
+        if (!current_user_can('manage_woocommerce')) \NPS\Core\Http::fail('Ingen adgang.',403,'no_access_condition');
+        if (!\NPS\Core\ConditionRuntime::enabled()) \NPS\Core\Http::fail('Standregistrering er endnu ikke aktiveret.',409,'condition_disabled');
+
+        $raw = $_POST['changes'] ?? null;
+        if (!is_string($raw) || strlen($raw) > 65536) {
+            \NPS\Core\Http::fail('Ugyldige standændringer.',400,'invalid_condition_changes');
+        }
+        $changes = json_decode(wp_unslash($raw),true);
+        if (!is_array($changes) || !array_is_list($changes) || !$changes || count($changes)>20) {
+            \NPS\Core\Http::fail('Vælg mellem 1 og 20 standændringer pr. kald.',400,'invalid_condition_changes');
+        }
+        try {
+            $transactionId = $this->history->applyConditionInventory((string)$this->config['game_id'],$changes);
+        } catch (\InvalidArgumentException $e) {
+            \NPS\Core\Http::fail($e->getMessage(),400,'invalid_condition_changes');
+        } catch (\DomainException $e) {
+            \NPS\Core\Http::fail($e->getMessage(),409,'condition_conflict');
+        } catch (\Throwable $e) {
+            // Do not invite an automatic retry when commit outcome is unknown.
+            \NPS\Core\Http::fail($e->getMessage(),503,'condition_write_unconfirmed');
+        }
+
+        // Database commit is complete. A subsequent read/summary failure
+        // must never be reported as if the mutation itself failed.
+        $products = [];
+        $refreshRequired = false;
+        foreach (array_unique(array_column($changes,'parent_id')) as $id) {
+            try {
+                $product = wc_get_product((int)$id);
+                if (!$product) throw new \RuntimeException('Varen kunne ikke genindlæses.');
+                $products[(int)$id] = \NPS\Core\ConditionStockView::forProduct($product);
+                if ($products[(int)$id]['condition_error']) $refreshRequired = true;
+                \NPS\Core\SetStatus::instance()->syncProduct((int)$id);
+            } catch (\Throwable $e) {
+                $refreshRequired = true;
+            }
+        }
+        \NPS\Core\Http::ok(['transaction_id'=>$transactionId,'products'=>$products,'refresh_required'=>$refreshRequired]);
     }
 
     public function ajax_sets(): void

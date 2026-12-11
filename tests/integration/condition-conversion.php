@@ -653,6 +653,41 @@ verify($saleVariant->get_price('edit'),'20','sale remains active');
 verify($saleVariant->get_date_on_sale_from('edit')->getTimestamp(),$saleFrom,'sale start retained');
 verify($saleVariant->get_date_on_sale_to('edit')->getTimestamp(),$saleTo,'sale end retained');
 
+// Actual admin service path, with normal WordPress capability checks,
+// no test fault injection and targeted cache invalidation.
+\NPS\Core\SetStatus::install();
+$adminChange = ['parent_id'=>$createdNewParent,'variation_id'=>$createdNewLp,'condition'=>'lp',
+    'before'=>0,'after'=>1,'price_before'=>'','price_after'=>'7.50'];
+try {
+    $history->applyConditionInventory('fixture',[$adminChange]);
+    throw new RuntimeException('Expected deployment gate');
+} catch (LogicException $e) {
+    verify($e->getMessage(),'Standregistrering er endnu ikke aktiveret.','disabled by default');
+}
+define('NPS_CONDITION_ADMIN_WRITES',true);
+wp_set_current_user(0);
+try {
+    $history->applyConditionInventory('fixture',[$adminChange]);
+    throw new RuntimeException('Expected capability rejection');
+} catch (DomainException $e) {}
+$adminUser = get_user_by('login','testadmin');
+verify((bool)$adminUser,true,'test admin available');
+wp_set_current_user($adminUser->ID);
+try {
+    $history->applyConditionInventory('unknown',[$adminChange]);
+    throw new RuntimeException('Expected game rejection');
+} catch (DomainException $e) {}
+$adminTx = $history->applyConditionInventory('fixture',[$adminChange]);
+verify($adminTx>0,true,'admin path records normal stock history');
+verify(wc_get_product($createdNewLp)->get_stock_quantity(),1,'admin stock persisted');
+verify((float)wc_get_product($createdNewLp)->get_regular_price('edit'),7.5,'admin price persisted');
+try {
+    $history->applyConditionInventory('fixture',[$adminChange]);
+    throw new RuntimeException('Expected stale admin write rejection');
+} catch (DomainException $e) {}
+verify(wc_get_product($createdNewLp)->get_stock_quantity(),1,'stale admin write leaves stock unchanged');
+wp_set_current_user(0);
+
 $parentWithStock = wc_get_product($historyId);
 $parentWithStock->set_manage_stock(true);
 $parentWithStock->set_stock_quantity(2);

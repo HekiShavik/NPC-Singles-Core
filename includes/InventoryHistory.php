@@ -789,20 +789,42 @@ class InventoryHistory
      * same-set append grouping. The historical parent-ID format is simply
      * an implicit NM reference, not a separate history type.
      *
-     * Prototype for the exclusive disposable integration DB only. A future
-     * production coordinator must cover concurrent stock writers, reservations,
-     * authentication, idempotency, durable recovery and ordinary rollback.
+     * The authenticated admin entry and disposable test entry share exactly
+     * the same write implementation. No activation until the remaining
+     * writers, reservations and storefront have been coordinated.
      */
     public function applyConditionInventoryForTest(array $changes, ?callable $afterFirstWrite = null): int
     {
-        global $wpdb;
         if (!defined('WP_CLI') || !WP_CLI || wp_get_environment_type() !== 'local'
             || !defined('NPS_CONDITION_MIGRATION_TEST_ONLY') || NPS_CONDITION_MIGRATION_TEST_ONLY !== true) {
             throw new \LogicException('Standlagerregistrering er endnu kun til isoleret integrationstest.');
         }
+        return $this->applyConditionInventoryInternal($changes,null,$afterFirstWrite);
+    }
+
+    /** Only the registered game's authenticated admin controller calls this. */
+    public function applyConditionInventory(string $gameId, array $changes): int
+    {
+        ConditionRuntime::assertAdmin();
+        if ($gameId === '' || count($changes) > 20) {
+            throw new \InvalidArgumentException('Vælg mellem 1 og 20 standændringer pr. kald.');
+        }
+        return $this->applyConditionInventoryInternal($changes,$gameId,null);
+    }
+
+    private function applyConditionInventoryInternal(array $changes, ?string $gameId, ?callable $afterFirstWrite): int
+    {
+        global $wpdb;
         if (!$changes || count($changes) > 100) throw new \InvalidArgumentException('Vælg mellem 1 og 100 lagerændringer.');
+        $touched = [];
+        $tables = $this->writeTables();
+        if ($gameId !== null) {
+            // Parent save hooks can update these derived set summaries.
+            $tables[] = $wpdb->prefix . 'nps_set_status';
+            $tables[] = $wpdb->prefix . 'nps_set_card_presence';
+        }
         try {
-            return InventoryWriteScope::run($this->writeTables(), function () use ($wpdb,$changes,$afterFirstWrite): int {
+            return InventoryWriteScope::run($tables, function () use ($wpdb,$changes,$afterFirstWrite,$gameId,&$touched): int {
                 $lines = [];
                 $seen = [];
                 $plannedSkus = [];
@@ -839,6 +861,7 @@ class InventoryHistory
                         ($variationId === null && ($before !== 0 || !$stockChanged || ($hasPrice && $priceBefore !== '')))) {
                         throw new \InvalidArgumentException('Ugyldig standlagerændring.');
                     }
+                    if ($gameId !== null) ConditionRuntime::assertCanEdit($gameId,$parentId,$variationId);
                     $key = $parentId . ':' . $condition;
                     if (isset($seen[$key])) throw new \InvalidArgumentException('Standlagerændringen er gentaget.');
                     $seen[$key] = true;
@@ -927,6 +950,7 @@ class InventoryHistory
                 foreach ($lines as $index=>$line) {
                     $variant = $line['product'];
                     $snap = $line['snapshot'];
+                    $touched[] = $snap['product_id'];
                     if ($variant === null) {
                         $variant = ConditionVariationWriter::createCondition($snap['product_id'], $line['condition']);
                         if ($variant->get_sku('edit') !== $line['new_sku']) {
@@ -934,6 +958,7 @@ class InventoryHistory
                         }
                         $lines[$index]['product'] = $variant;
                     }
+                    $touched[] = (int)$variant->get_id();
                     if ((string)$variant->get_stock_quantity('edit') !== (string)$line['before']) {
                         throw new \DomainException('Standlageret er ændret siden planen.');
                     }
@@ -965,7 +990,8 @@ class InventoryHistory
                     \WC_Product_Variable::sync($parentId);
                     wc_delete_product_transients($parentId);
                 }
-                wp_cache_flush();
+                if ($gameId === null) wp_cache_flush();
+                else ConditionRuntime::invalidateProducts($touched);
                 foreach ($lines as $line) {
                     $fresh = wc_get_product($line['product']->get_id());
                     if (!$fresh instanceof \WC_Product_Variation ||
@@ -992,7 +1018,8 @@ class InventoryHistory
                 return $txId;
             });
         } catch (\Throwable $e) {
-            wp_cache_flush();
+            if ($gameId === null) wp_cache_flush();
+            else ConditionRuntime::invalidateProducts($touched);
             throw $e;
         }
     }
