@@ -317,7 +317,7 @@ verify(wc_get_product($nmId)->get_stock_quantity(),7,'rollback restores NM');
 verify(wc_get_product($lp->get_id())->get_stock_quantity(),2,'rollback preserves LP');
 verify((int)$wpdb->get_var("SELECT COUNT(*) FROM {$txTable}"),$countBefore,'registration rollback removes transaction');
 $wrong = $changes;
-$wrong[1]['condition'] = 'nm';
+$wrong[1]['condition'] = 'gd'; // Mismatched variant ID, not a duplicate stand request.
 try {
     $history->applyConditionInventoryForTest($wrong);
     throw new LogicException('Expected condition mismatch rejection');
