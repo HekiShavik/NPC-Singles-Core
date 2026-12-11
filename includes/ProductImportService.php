@@ -295,43 +295,42 @@ class ProductImportService
         $key = $cardId . '|' . $finish . '|' . $lang;
         $base = $this->baseSku($setId,$setInfo,$snap,$job);
         $sku = ConditionVariationWriter::skuForCondition($base,$condition);
-        if ($wpdb->query('START TRANSACTION') === false) throw new \RuntimeException('Kunne ikke starte testtransaktion.');
         try {
-            $existing = $this->productIndex->existingByCardIds([$cardId],$lang);
-            if (isset($existing['existing'][$key]) || wc_get_product_id_by_sku($base) || wc_get_product_id_by_sku($sku)) {
-                throw new \DomainException('Kortet eller varenummeret findes allerede.');
-            }
-            $res = $this->products->create_draft_product_from_card_snapshot($snap,$finish,$lang,$setInfo);
-            $id = (int)($res['post_id'] ?? 0);
-            if (empty($res['ok']) || $id <= 0) throw new \RuntimeException('Ny kladde kunne ikke oprettes.');
-            $variant = ConditionParentWriter::initializeDraft($id,$base,$condition);
-            $variant->set_stock_quantity($quantity);
-            $variant->set_stock_status($quantity > 0 ? 'instock' : 'outofstock');
-            ConditionPrice::apply($variant,'',$price);
-            $variationId = (int)$variant->save();
-            if ($variationId <= 0 || $wpdb->last_error) throw new \RuntimeException('Ny stand kunne ikke gemmes.');
-            ProductDefaults::applyWeight($id,(string)$this->config['game_id']);
-            $transactionId = $this->history->recordCreatedConditionProduct($id,$variationId,$condition,$setId,$cardId,$finish,$lang,$quantity);
-            \WC_Product_Variable::sync($id);
-            wc_delete_product_transients($id);
-            if ($afterWrite !== null) $afterWrite();
-            wp_cache_flush();
-            $freshParent = wc_get_product($id);
-            $view = ConditionStockView::forProduct($freshParent);
-            $fresh = wc_get_product($variationId);
-            if ($freshParent->get_status('edit') !== 'draft' || $view['condition_error'] ||
-                array_keys($view['conditions']) !== [$condition] ||
-                $view['conditions'][$condition]['post_id'] !== $variationId ||
-                $view['total_stock'] !== $quantity || !$fresh || $fresh->get_sku('edit') !== $sku ||
-                (int)wc_get_product_id_by_sku($sku) !== $variationId ||
-                (string)$fresh->get_regular_price('edit') !== (string)$variant->get_regular_price('edit') ||
-                get_post_meta($id, LegacyStockReference::META_NM_VARIATION_ID, false)) {
-                throw new \RuntimeException('Verifikation af ny standvare fejlede.');
-            }
-            if ($wpdb->query('COMMIT') === false) throw new \RuntimeException('Testtransaktionen kunne ikke committes.');
-            return ['post_id'=>$id,'variation_id'=>$variationId,'transaction_id'=>$transactionId,'condition'=>$condition,'sku'=>$sku];
+            return InventoryWriteScope::run($this->history->writeTables(), function () use ($wpdb,$cardId,$lang,$key,$base,$sku,$snap,$finish,$setInfo,$condition,$quantity,$price,$setId,$afterWrite): array {
+                $existing = $this->productIndex->existingByCardIds([$cardId],$lang);
+                if (isset($existing['existing'][$key]) || wc_get_product_id_by_sku($base) || wc_get_product_id_by_sku($sku)) {
+                    throw new \DomainException('Kortet eller varenummeret findes allerede.');
+                }
+                $res = $this->products->create_draft_product_from_card_snapshot($snap,$finish,$lang,$setInfo);
+                $id = (int)($res['post_id'] ?? 0);
+                if (empty($res['ok']) || $id <= 0) throw new \RuntimeException('Ny kladde kunne ikke oprettes.');
+                $variant = ConditionParentWriter::initializeDraft($id,$base,$condition);
+                $variant->set_stock_quantity($quantity);
+                $variant->set_stock_status($quantity > 0 ? 'instock' : 'outofstock');
+                ConditionPrice::apply($variant,'',$price);
+                $variationId = (int)$variant->save();
+                if ($variationId <= 0 || $wpdb->last_error) throw new \RuntimeException('Ny stand kunne ikke gemmes.');
+                ProductDefaults::applyWeight($id,(string)$this->config['game_id']);
+                $transactionId = $this->history->recordCreatedConditionProduct($id,$variationId,$condition,$setId,$cardId,$finish,$lang,$quantity);
+                \WC_Product_Variable::sync($id);
+                wc_delete_product_transients($id);
+                if ($afterWrite !== null) $afterWrite();
+                wp_cache_flush();
+                $freshParent = wc_get_product($id);
+                $view = ConditionStockView::forProduct($freshParent);
+                $fresh = wc_get_product($variationId);
+                if ($freshParent->get_status('edit') !== 'draft' || $view['condition_error'] ||
+                    array_keys($view['conditions']) !== [$condition] ||
+                    $view['conditions'][$condition]['post_id'] !== $variationId ||
+                    $view['total_stock'] !== $quantity || !$fresh || $fresh->get_sku('edit') !== $sku ||
+                    (int)wc_get_product_id_by_sku($sku) !== $variationId ||
+                    (string)$fresh->get_regular_price('edit') !== (string)$variant->get_regular_price('edit') ||
+                    get_post_meta($id, LegacyStockReference::META_NM_VARIATION_ID, false)) {
+                    throw new \RuntimeException('Verifikation af ny standvare fejlede.');
+                }
+                return ['post_id'=>$id,'variation_id'=>$variationId,'transaction_id'=>$transactionId,'condition'=>$condition,'sku'=>$sku];
+            });
         } catch (\Throwable $e) {
-            $wpdb->query('ROLLBACK');
             wp_cache_flush();
             throw $e;
         }

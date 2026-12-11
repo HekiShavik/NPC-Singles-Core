@@ -162,3 +162,10 @@ Next stages: isolate explicitly triggered migration in a removable module; updat
 - Existing stand supports price-only update (return 0, no inventory history), stock-only update, or combined update. Missing stand may receive staged price alongside its first positive stock. No phantom empty variant for a price-only request. Expected old values protect against stale edits.
 - Preserve sale price/schedule if compatible; reject an incompatible regular price rather than silently removing a sale. Ordinary inventory rollback changes quantity only.
 - Integration tests exercise price-only, zero, clear, stale price, combined failure rollback, initial staged price on absent stand and retained sale. Test-only writer remains gated; no production API or deployment.
+
+## 0.9.0-alpha.18 — shared database write scope
+
+- Common InventoryWriteScope replaces duplicated transaction handling for condition stock/price writes, new product initialization, reclassification, reversal, ordinary rollback and migration test conversion.
+- A site-wide, connection-owned MySQL advisory lock serializes participating Singles writers across games. Checks required product and history tables for InnoDB, rejects nested scopes, verifies connection/lock ownership, commits or rolls back and releases the lock. A lost connection/unknown outcome must not be blindly retried.
+- Integration tests use a second MySQL connection for actual lock contention and release, nontransactional-table rejection, nested-scope rejection and rollback. Existing business operation tests exercise the common scope.
+- Not a global lock on WooCommerce checkout, other plugins, or unmodified legacy writers. Does not cover implicit commits, external cache/hook/file side effects, media network operations or request idempotency. Condition production entry points stay disabled. Existing simple rollback now uses the same DB scope; this can refuse unsupported database engines. Actual production database engine/permissions not yet verified.
