@@ -141,3 +141,10 @@ Next stages: isolate explicitly triggered migration in a removable module; updat
 - One shared ConditionVariationWriter creation method for registration and reclassification. New non-NM SKUs use the existing NM SKU plus an uppercase condition suffix; NM keeps its original SKU. Existing SKUs and prices stay unchanged; new stands start unpriced.
 - Test-only inventory registration creates missing variants inside the same disposable database transaction as the stock and ordinary history entries. Rollback uses the common path and leaves zero-stock variants in place.
 - Tests cover missing stands, SKU collision, injected creation failure, retry rejection, normal history and inverse stock. No production writes, migration, or admin UI activation yet. Initial parent creation, production coordination, and stock/price endpoints remain outstanding.
+
+## 0.9.0-alpha.15 — independent staged-price bug fix
+
+- Shared automatic product creation from the stock field now persists a price already entered on the uncreated finish row, using the existing game price endpoint. An empty field remains unpriced; an explicit zero is saved.
+- The row receives the new product ID even when saving the price fails; the price input shows the error and remains retryable. The confirmed saved value is updated only after a valid response. A newer edit made while the initial price save is pending is not overwritten and is handed back to the existing price handler.
+- Applies to the shared stock-autocreate script, without changing condition logic, SKU rules, or the bulk import contract. Bulk creation already has a separate staged-price path; its independent error handling is not changed in this fix.
+- Regression tests use the shared script's actual event handlers and simulated AJAX/DOM. No live webshop deployment.
