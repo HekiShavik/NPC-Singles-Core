@@ -4,10 +4,10 @@ define('ARRAY_A', 'ARRAY_A');
 require __DIR__ . '/../includes/Meta.php';
 require __DIR__ . '/../includes/Migration/ConditionMigration/Preflight.php';
 require __DIR__ . '/../includes/Migration/ConditionMigration/CatalogConflicts.php';
-require __DIR__ . '/../includes/Migration/ConditionMigration/ReservedStock.php';
+require __DIR__ . '/../includes/StockReservations.php';
 
 use NPS\Core\Migration\ConditionMigration\CatalogConflicts;
-use NPS\Core\Migration\ConditionMigration\ReservedStock;
+use NPS\Core\StockReservations;
 use NPS\Core\Migration\ConditionMigration\Preflight;
 
 function same($actual, $expected, string $test): void
@@ -72,19 +72,19 @@ try { CatalogConflicts::forRows([$row],$providers); } catch (RuntimeException $e
 same($failed,true,'catalog query failure blocks');
 
 $wpdb=new FakeWpdb();
-same(ReservedStock::forProducts([]),[],'empty reservation scan');
+same(StockReservations::forProducts([]),[],'empty reservation scan');
 same($wpdb->queries,[],'no empty query');
 $wpdb->responses=[['2']];
-same(ReservedStock::forProducts([0,2,2,3]),[2=>true],'reservation result');
+same(StockReservations::forProducts([0,2,2,3]),[2=>true],'reservation result');
 same($wpdb->queries[0]['args'],[2,3],'unique positive IDs');
 same(str_contains($wpdb->queries[0]['sql'],'wp_wc_reserved_stock'),true,'Woo table');
 same(str_contains($wpdb->queries[0]['sql'],'expires > NOW()'),true,'DB clock');
 $wpdb->queries=[];
 $wpdb->responses=[['1'],['101']];
-same(ReservedStock::forProducts(range(1,101)),[1=>true,101=>true],'bounded reservation batches');
+same(StockReservations::forProducts(range(1,101)),[1=>true,101=>true],'bounded reservation batches');
 same(array_map(static fn($q)=>count($q['args']),$wpdb->queries),[100,1],'chunk sizes');
 $wpdb->last_error='DB failure';
 $failed=false;
-try { ReservedStock::forProducts([1]); } catch (RuntimeException $e) { $failed=true; }
+try { StockReservations::forProducts([1]); } catch (RuntimeException $e) { $failed=true; }
 same($failed,true,'reservation query failure blocks');
 echo "Condition migration catalog and reservation tests passed.\n";

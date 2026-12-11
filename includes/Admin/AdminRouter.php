@@ -23,6 +23,7 @@ final class AdminRouter
 
     public function init(): void
     {
+        $this->historyPage->bindGame($this->gameId());
         AdminHub::instance()->register($this);
         add_action('admin_init', [$this, 'legacyRedirect']);
     }
