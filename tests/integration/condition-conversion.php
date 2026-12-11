@@ -69,6 +69,7 @@ verify(ConditionAttribute::provision()['ready'], true, 'registered condition ter
 
 // Real database lock contention, not just a PHP mutex. A second connection
 // owns the shared lock and must prevent the callback from executing.
+global $wpdb;
 $other = new wpdb(DB_USER,DB_PASSWORD,DB_NAME,DB_HOST);
 $lockName = \NPS\Core\InventoryWriteScope::lockName();
 verify((string)$other->get_var($other->prepare('SELECT GET_LOCK(%s,0)',$lockName)),'1','other connection owns lock');
